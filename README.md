@@ -39,7 +39,7 @@ First Rust build pulls and compiles the Tauri crates (a few minutes); subsequent
 Built in ordered, independently-runnable milestones (see the implementation plan):
 
 - [x] **M0** — Scaffold (Tauri v2 + React/TS); both halves compile
-- [ ] **M1** — Data model: SQLite + migrations + derived views
+- [x] **M1** — Data model: SQLite schema + migrations (tauri-plugin-sql), seeded currencies, DB layer + verification screen
 - [ ] **M2** — Manual CRUD (portfolios / positions / transactions) + derived P&L
 - [ ] **M3** — Prices, FX, AUD P&L (Yahoo provider + Frankfurter)
 - [ ] **M4** — Charts (Lightweight Charts + entry/stop/TP lines)
