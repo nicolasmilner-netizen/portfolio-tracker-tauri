@@ -1,0 +1,56 @@
+# Portfolio Tracker (Tauri)
+
+A private, cross-platform (**Windows + macOS**) desktop app to track a personal trading portfolio —
+TradingView-portfolio style. Log trades with **stop-loss and take-profit** levels, see live-ish prices
+and **AUD-based P&L**, view candlestick **charts with your entry/stop/TP lines drawn on**, get **stop/TP
+alerts**, and **log in to sync** your portfolios across devices.
+
+Markets: **US / global equities, ASX, HK / Asian equities, and crypto.** Multi-currency, reported in AUD.
+
+## Stack
+
+- **Tauri v2** desktop shell (one codebase → Windows + macOS)
+- **React 19 + TypeScript + Vite** frontend
+- **TradingView Lightweight Charts** for candlesticks + entry/stop/TP price lines
+- **SQLite** (tauri-plugin-sql) local cache; **Supabase** (Postgres + Auth + RLS + Realtime) for
+  login + cross-device sync
+- Market data behind a swappable `DataProvider` interface — **Yahoo** (free) in v1, **EODHD** drop-in later;
+  **frankfurter.dev** for FX → AUD
+- OS keychain for secrets; native notifications for alerts
+
+## Data model
+
+Transaction-sourced ledger: **transactions are the source of truth**; average cost and all P&L are
+**derived in SQL views**. Prices stored in native currency, FX stored as dated pairs, AUD totals computed
+on demand. Scale-in/out and partial take-profit (TP1 then TP2) fall out of the ledger naturally.
+
+## Development
+
+```bash
+npm install              # if the npm cache is root-owned, add: --cache /tmp/npm-cache-ptt
+npm run tauri dev        # run the desktop app (compiles Rust + serves the UI)
+npm run build            # type-check + build the frontend
+```
+
+First Rust build pulls and compiles the Tauri crates (a few minutes); subsequent builds are fast.
+
+## Status
+
+Built in ordered, independently-runnable milestones (see the implementation plan):
+
+- [x] **M0** — Scaffold (Tauri v2 + React/TS); both halves compile
+- [ ] **M1** — Data model: SQLite + migrations + derived views
+- [ ] **M2** — Manual CRUD (portfolios / positions / transactions) + derived P&L
+- [ ] **M3** — Prices, FX, AUD P&L (Yahoo provider + Frankfurter)
+- [ ] **M4** — Charts (Lightweight Charts + entry/stop/TP lines)
+- [ ] **M5** — Alerts (Rust evaluator + native + in-app notifications)
+- [ ] **M6** — Auth + cross-device sync (Supabase + outbox / Realtime) ← v1 release
+- [ ] **M7** — Basic CSV import (PapaParse + column-mapping + dedup)
+
+Full plan: `~/.claude/plans/i-want-to-create-shiny-sparrow.md`.
+
+## Reference
+
+A prior local-only Next.js portfolio tracker exists at `../Personal Portfolio Tracker/` — useful as a
+reference for proven data-source usage (yahoo-finance2, CoinGecko, Frankfurter), the analytics math, and
+the Drizzle schema. This Tauri app is a clean rebuild, not derived from it.
