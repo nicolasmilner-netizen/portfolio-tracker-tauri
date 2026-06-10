@@ -154,7 +154,9 @@ begin
   return new_code;
 end;
 $$;
-grant execute on function public.create_invite(uuid) to authenticated;
+-- Lock to signed-in users (Postgres grants EXECUTE to PUBLIC by default).
+revoke execute on function public.create_invite(uuid) from public, anon;
+grant  execute on function public.create_invite(uuid) to authenticated;
 
 -- Redeem a single-use code: validates, consumes it, and grants membership.
 -- Tolerant of dashes/spaces/case in the entered code.
@@ -198,7 +200,8 @@ begin
   return inv.portfolio_id;
 end;
 $$;
-grant execute on function public.redeem_invite(text) to authenticated;
+revoke execute on function public.redeem_invite(text) from public, anon;
+grant  execute on function public.redeem_invite(text) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Realtime — membership changes push to members; replica identity full lets RLS
