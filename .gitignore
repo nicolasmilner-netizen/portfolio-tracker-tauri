@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# Visual companion (brainstorming mockups)
+.superpowers/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
