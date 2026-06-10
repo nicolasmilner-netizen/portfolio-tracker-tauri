@@ -44,7 +44,7 @@ Built in ordered, independently-runnable milestones (see the implementation plan
 - [x] **M3** — Live prices + FX: Rust fetchers (Yahoo quotes + frankfurter.dev FX), auto-refresh + manual Refresh, day P&L + AUD totals
 - [x] **M4** — Candlestick chart (TradingView Lightweight Charts) in the position detail, with entry/stop/TP1/TP2 price lines; Rust `fetch_candles` (Yahoo OHLC)
 - [x] **M5** — Stop/TP alerts: armed from each position's plan (unique per position+type), evaluated on every price refresh; native desktop notification + in-app toast on a crossing
-- [ ] **M6** — Auth + cross-device sync (Supabase + outbox / Realtime) ← v1 release
+- [x] **M6** — Supabase auth (email/password) + cross-device sync: first-login adoption (guarded), write-through on mutations, pull (upsert-then-remove-stale), realtime; RLS per user ← v1 release
 - [ ] **M7** — Basic CSV import (PapaParse + column-mapping + dedup)
 
 Full plan: `~/.claude/plans/i-want-to-create-shiny-sparrow.md`.

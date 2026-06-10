@@ -351,3 +351,27 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var
 .toast.tp { border-left-color: var(--up); }
 .toast-h { font-weight: 700; font-size: 13px; }
 .toast-b { color: var(--mut); font-size: 12px; margin-top: 2px; }
+
+/* ---- login ---- */
+.login-wrap {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-grad);
+  background-color: var(--bg);
+}
+.login-card {
+  width: 340px;
+  max-width: 92vw;
+  background: var(--panel);
+  border: 1px solid var(--bd);
+  border-radius: 14px;
+  padding: 24px;
+  box-shadow: 0 24px 60px -28px rgba(42, 36, 32, 0.4);
+}
+.login-card .brand { color: var(--accent); font-weight: 800; letter-spacing: 0.08em; }
+
+/* ---- sidebar account ---- */
+.side-account { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--bd); }
+.acct-email { padding: 0 8px 8px; word-break: break-all; }

@@ -37,7 +37,7 @@ create table if not exists instruments (
 create table if not exists positions (
   id            uuid primary key,
   user_id       uuid not null references auth.users(id) on delete cascade,
-  portfolio_id  uuid not null,
+  portfolio_id  uuid not null references portfolios(id) on delete cascade,
   instrument_id text not null,
   direction     text not null,
   status        text not null,
@@ -57,7 +57,7 @@ create table if not exists positions (
 create table if not exists transactions (
   id                  uuid primary key,
   user_id             uuid not null references auth.users(id) on delete cascade,
-  position_id         uuid not null,
+  position_id         uuid not null references positions(id) on delete cascade,
   portfolio_id        uuid not null,
   side                text not null,
   quantity            numeric not null,

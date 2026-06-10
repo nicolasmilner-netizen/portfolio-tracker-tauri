@@ -4,6 +4,7 @@ import * as repo from "./lib/repo";
 import { RailYard } from "./components/RailYard";
 import { PositionDetail } from "./components/PositionDetail";
 import { TradeForm } from "./components/TradeForm";
+import { Login } from "./components/Login";
 import { fmtAud, fmtAudSigned, classForPnl } from "./lib/format";
 import { alertLabel } from "./lib/alerts";
 import "./App.css";
@@ -73,6 +74,17 @@ function App() {
       </div>
     );
   }
+  if (data.syncEnabled && !data.authReady) {
+    return (
+      <div className="login-wrap">
+        <p className="muted">Connecting…</p>
+      </div>
+    );
+  }
+  if (data.syncEnabled && !data.user) {
+    return <Login />;
+  }
+
   if (data.error) {
     return (
       <div className="app">
@@ -121,6 +133,17 @@ function App() {
             onBlur={createPf}
             placeholder="name + Enter"
           />
+        )}
+
+        {data.syncEnabled && data.user && (
+          <div className="side-account">
+            <div className="note-dim acct-email">
+              {data.syncing ? "syncing…" : `☁ ${data.user.email}`}
+            </div>
+            <div className="add" style={{ borderStyle: "solid" }} onClick={() => data.signOut()}>
+              Sign out
+            </div>
+          </div>
         )}
       </aside>
 

@@ -25,9 +25,32 @@ import {
   type RailGeometry,
 } from "./portfolio/compute";
 import { toAud, type FxMap } from "./fx";
+import { cloudDelete, cloudOn, cloudUpsert } from "./cloud";
 
 const uid = () => crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
+
+// ---- cloud write-through helpers (no-op unless logged in) ----
+async function pushPortfolioRow(id: string): Promise<void> {
+  if (!cloudOn()) return;
+  const r = (await select<Portfolio>("SELECT * FROM portfolios WHERE id = ?", [id]))[0];
+  if (r) await cloudUpsert("portfolios", [{ ...r, is_archived: !!r.is_archived }]);
+}
+async function pushInstrumentRow(id: string): Promise<void> {
+  if (!cloudOn()) return;
+  const r = (await select<Instrument>("SELECT * FROM instruments WHERE id = ?", [id]))[0];
+  if (r) await cloudUpsert("instruments", [{ ...r }], "user_id,id");
+}
+async function pushPositionRow(id: string): Promise<void> {
+  if (!cloudOn()) return;
+  const r = (await select<Position>("SELECT * FROM positions WHERE id = ?", [id]))[0];
+  if (r) await cloudUpsert("positions", [{ ...r }]);
+}
+async function pushTransactionsForPosition(positionId: string): Promise<void> {
+  if (!cloudOn()) return;
+  const rows = await select<Transaction>("SELECT * FROM transactions WHERE position_id = ?", [positionId]);
+  if (rows.length) await cloudUpsert("transactions", rows as unknown as Record<string, unknown>[]);
+}
 
 // ---------------------------------------------------------------------------
 // Markets
@@ -71,6 +94,7 @@ export async function createPortfolio(name: string): Promise<Portfolio> {
     "INSERT INTO portfolios (id, name, reporting_currency_code, sort_order, created_at, updated_at) VALUES (?, ?, 'AUD', ?, ?, ?)",
     [id, name.trim(), order, ts, ts],
   );
+  await pushPortfolioRow(id);
   return {
     id,
     user_id: null,
@@ -89,13 +113,19 @@ export async function renamePortfolio(id: string, name: string): Promise<void> {
     nowIso(),
     id,
   ]);
+  await pushPortfolioRow(id);
 }
 
 /** Delete a portfolio and everything under it. */
 export async function deletePortfolio(id: string): Promise<void> {
+  await execute(
+    "DELETE FROM alerts WHERE position_id IN (SELECT id FROM positions WHERE portfolio_id = ?)",
+    [id],
+  );
   await execute("DELETE FROM transactions WHERE portfolio_id = ?", [id]);
   await execute("DELETE FROM positions WHERE portfolio_id = ?", [id]);
   await execute("DELETE FROM portfolios WHERE id = ?", [id]);
+  await cloudDelete("portfolios", "id", [id]); // cascades positions + transactions in cloud
 }
 
 // ---------------------------------------------------------------------------
@@ -118,6 +148,7 @@ export async function findOrCreateInstrument(input: {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, symbol, input.name ?? symbol, spec.asset, spec.mic, spec.currency, spec.yahoo(symbol), created_at],
   );
+  await pushInstrumentRow(id);
   return {
     id,
     symbol,
@@ -216,6 +247,9 @@ export async function createTradeEntry(input: TradeEntryInput): Promise<string> 
 
   await refreshPositionStatus(positionId, direction);
   await syncAlertsForPosition(positionId);
+  await pushInstrumentRow(instrument.id);
+  await pushPositionRow(positionId);
+  await pushTransactionsForPosition(positionId);
   return positionId;
 }
 
@@ -234,6 +268,7 @@ export async function updatePositionPlan(
     [plan.stop ?? null, plan.tp1 ?? null, plan.tp1Pct ?? null, plan.tp2 ?? null, plan.tp2Pct ?? null, nowIso(), positionId],
   );
   await syncAlertsForPosition(positionId);
+  await pushPositionRow(positionId);
 }
 
 export async function addTransaction(input: {
@@ -259,17 +294,23 @@ export async function addTransaction(input: {
   );
   await refreshPositionStatus(input.positionId, input.direction);
   await syncAlertsForPosition(input.positionId);
+  await pushPositionRow(input.positionId);
+  await pushTransactionsForPosition(input.positionId);
 }
 
 export async function deletePosition(id: string): Promise<void> {
   await execute("DELETE FROM alerts WHERE position_id = ?", [id]);
   await execute("DELETE FROM transactions WHERE position_id = ?", [id]);
   await execute("DELETE FROM positions WHERE id = ?", [id]);
+  await cloudDelete("positions", "id", [id]); // cascades transactions in cloud
 }
 
 export async function deleteTransaction(id: string, positionId: string, direction: Direction): Promise<void> {
   await execute("DELETE FROM transactions WHERE id = ?", [id]);
   await refreshPositionStatus(positionId, direction);
+  await syncAlertsForPosition(positionId);
+  await cloudDelete("transactions", "id", [id]);
+  await pushPositionRow(positionId);
 }
 
 /** Recompute and persist a position's open/closed status from its ledger. */

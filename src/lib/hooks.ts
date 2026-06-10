@@ -4,6 +4,16 @@ import * as repo from "./repo";
 import { loadFxMap, type FxMap } from "./fx";
 import { refreshMarketData } from "./provider";
 import { fireAlertNotifications } from "./alerts";
+import { supabaseEnabled } from "./supabase";
+import { setCloudUser } from "./cloud";
+import { getCurrentUser, onAuthChange, signOut as authSignOut, type AuthUser } from "./auth";
+import {
+  syncOnLogin,
+  pullAll,
+  subscribeRealtime,
+  unsubscribeRealtime,
+  clearLocalUserData,
+} from "./sync";
 import type { Portfolio } from "./types";
 import type { EnrichedPosition, PortfolioTotals } from "./repo";
 
@@ -25,15 +35,19 @@ export interface AppData {
   rows: EnrichedPosition[];
   totals: PortfolioTotals | null;
   fx: FxMap;
-  /** Re-read portfolios + positions from the DB. */
   refresh: () => void;
-  /** Fetch live quotes + FX for the selected portfolio, then evaluate alerts. */
   marketRefresh: () => void;
   refreshing: boolean;
   lastUpdated: string | null;
   marketError: string | null;
   toasts: Toast[];
   dismissToast: (id: string) => void;
+  // auth / sync
+  syncEnabled: boolean;
+  authReady: boolean;
+  user: AuthUser | null;
+  syncing: boolean;
+  signOut: () => Promise<void>;
 }
 
 const POLL_MS = 90_000;
@@ -52,8 +66,11 @@ export function useAppData(): AppData {
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [marketError, setMarketError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [authReady, setAuthReady] = useState(!supabaseEnabled);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
-  // Initial load.
+  // Initial local load.
   useEffect(() => {
     if (!inTauri()) {
       setNotTauri(true);
@@ -62,7 +79,7 @@ export function useAppData(): AppData {
     (async () => {
       try {
         setFx(await loadFxMap());
-        await repo.backfillAlerts(); // arm alerts for pre-existing positions
+        await repo.backfillAlerts();
         const pf = await repo.listPortfolios();
         setPortfolios(pf);
         setSelectedId((cur) => cur ?? pf[0]?.id ?? null);
@@ -71,6 +88,17 @@ export function useAppData(): AppData {
         setError(String(e));
       }
     })();
+  }, []);
+
+  // Auth init.
+  useEffect(() => {
+    if (!supabaseEnabled) return;
+    (async () => {
+      setUser(await getCurrentUser());
+      setAuthReady(true);
+    })();
+    const unsub = onAuthChange((u) => setUser(u));
+    return unsub;
   }, []);
 
   // Re-read portfolio list on refresh.
@@ -83,7 +111,7 @@ export function useAppData(): AppData {
     })();
   }, [tick, ready]);
 
-  // Load rows for the current selection (re-runs when quotes/FX change).
+  // Load rows for the current selection.
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -106,6 +134,47 @@ export function useAppData(): AppData {
       cancelled = true;
     };
   }, [selectedId, fx, tick, ready]);
+
+  // Sync on login / clean on logout.
+  const pullTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!supabaseEnabled || !ready) return;
+    let active = true;
+    (async () => {
+      if (user) {
+        setCloudUser(user.id);
+        setSyncing(true);
+        try {
+          await syncOnLogin();
+        } catch (e) {
+          setMarketError(`Sync error: ${String(e)}`);
+        }
+        if (!active) return;
+        subscribeRealtime(() => {
+          if (pullTimer.current) clearTimeout(pullTimer.current);
+          pullTimer.current = setTimeout(async () => {
+            await pullAll();
+            setTick((t) => t + 1);
+          }, 800);
+        });
+        setSyncing(false);
+        setTick((t) => t + 1);
+      } else {
+        unsubscribeRealtime();
+        setCloudUser(null);
+        await clearLocalUserData();
+        setTick((t) => t + 1);
+      }
+    })();
+    return () => {
+      active = false;
+      unsubscribeRealtime();
+      if (pullTimer.current) {
+        clearTimeout(pullTimer.current);
+        pullTimer.current = null;
+      }
+    };
+  }, [user, ready]);
 
   const doMarketRefresh = useCallback(async (pid: string | null) => {
     if (!pid) return;
@@ -132,8 +201,7 @@ export function useAppData(): AppData {
           ].slice(0, 6),
         );
       }
-
-      setFx(await loadFxMap()); // new object → triggers a rows reload with fresh quotes + FX
+      setFx(await loadFxMap());
     } catch (e) {
       setMarketError(String(e));
     } finally {
@@ -141,7 +209,7 @@ export function useAppData(): AppData {
     }
   }, []);
 
-  // Auto-refresh on selection + every POLL_MS.
+  // Auto market refresh on selection + every POLL_MS.
   const selRef = useRef(selectedId);
   selRef.current = selectedId;
   useEffect(() => {
@@ -162,6 +230,9 @@ export function useAppData(): AppData {
   const dismissToast = useCallback((id: string) => {
     setToasts((cur) => cur.filter((t) => t.id !== id));
   }, []);
+  const signOut = useCallback(async () => {
+    await authSignOut();
+  }, []);
 
   return {
     ready,
@@ -180,5 +251,10 @@ export function useAppData(): AppData {
     marketError,
     toasts,
     dismissToast,
+    syncEnabled: supabaseEnabled,
+    authReady,
+    user,
+    syncing,
+    signOut,
   };
 }
