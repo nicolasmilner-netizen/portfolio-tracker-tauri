@@ -375,3 +375,17 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var
 /* ---- sidebar account ---- */
 .side-account { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--bd); }
 .acct-email { padding: 0 8px 8px; word-break: break-all; }
+
+/* ---- share / members dialog ---- */
+.share-sec { padding: 12px 0; border-top: 1px solid var(--bd); }
+.share-sec:first-of-type { border-top: none; padding-top: 4px; }
+.share-label { font-size: 11px; color: var(--mut); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px; }
+.member-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.member-name { flex: 1; font-size: 13px; word-break: break-all; }
+.chip { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--mut); border: 1px solid var(--bd-2); border-radius: 5px; padding: 1px 6px; }
+.chip-owner { color: var(--accent); border-color: var(--accent); }
+.btn.micro { padding: 3px 8px; font-size: 11px; }
+.code-box { display: flex; align-items: center; gap: 10px; background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 9px; padding: 10px 12px; margin-bottom: 6px; }
+.code-val { flex: 1; font-size: 19px; font-weight: 750; letter-spacing: 0.16em; color: var(--accent); user-select: all; }
+.code-val.sm { font-size: 14px; letter-spacing: 0.1em; color: var(--tx); }
+.invite-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }

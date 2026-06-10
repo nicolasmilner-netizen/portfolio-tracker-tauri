@@ -11,6 +11,7 @@ import type {
   Direction,
   Instrument,
   Portfolio,
+  PortfolioMember,
   Position,
   Transaction,
   TxSide,
@@ -161,6 +162,48 @@ export async function findOrCreateInstrument(input: {
     lot_size: null,
     created_at,
   };
+}
+
+/**
+ * Recreate a local instrument row from its deterministic id (`market:symbol`),
+ * used when pulling a shared position for a ticker this device has never traded.
+ * Instruments stay per-user in the cloud, so we rebuild rather than sync them.
+ * No cloud write-through.
+ */
+export async function ensureInstrumentLocal(id: string): Promise<void> {
+  const existing = await select<{ id: string }>("SELECT id FROM instruments WHERE id = ?", [id]);
+  if (existing[0]) return;
+  const sep = id.indexOf(":");
+  if (sep < 0) return;
+  const market = id.slice(0, sep).toUpperCase() as Market;
+  const symbol = id.slice(sep + 1);
+  const spec = MARKETS[market];
+  if (!spec) return;
+  await execute(
+    `INSERT OR IGNORE INTO instruments (id, symbol, name, asset_class, exchange_mic, native_currency_code, yahoo_symbol, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, symbol, symbol, spec.asset, spec.mic, spec.currency, spec.yahoo(symbol), nowIso()],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shared-portfolio membership (local mirror of the cloud; see src/lib/sharing.ts)
+// ---------------------------------------------------------------------------
+export async function listMembers(portfolioId: string): Promise<PortfolioMember[]> {
+  return select<PortfolioMember>(
+    "SELECT * FROM portfolio_members WHERE portfolio_id = ? ORDER BY joined_at",
+    [portfolioId],
+  );
+}
+
+/** Member count per portfolio, for the sidebar "shared · N" chip. */
+export async function memberCounts(): Promise<Record<string, number>> {
+  const rows = await select<{ portfolio_id: string; n: number }>(
+    "SELECT portfolio_id, COUNT(*) AS n FROM portfolio_members GROUP BY portfolio_id",
+  );
+  const out: Record<string, number> = {};
+  for (const r of rows) out[r.portfolio_id] = r.n;
+  return out;
 }
 
 /** Manual price (M2). M3 replaces this with live quotes. */

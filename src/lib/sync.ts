@@ -9,8 +9,8 @@
 
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { execute, select } from "./db";
-import { cloudOn, cloudSelectAll, cloudUpsert } from "./cloud";
-import { backfillAlerts } from "./repo";
+import { cloudOn, cloudSelectAll, cloudUpsert, cloudUserId } from "./cloud";
+import { backfillAlerts, ensureInstrumentLocal } from "./repo";
 import { supabase } from "./supabase";
 import type { Instrument, Portfolio, Position, Transaction } from "./types";
 
@@ -21,11 +21,17 @@ export interface PushResult {
 
 // Push every local row up. Used once on first login to adopt existing local data.
 // Order matters for cloud FKs: portfolios before positions before transactions.
+// SHARED-SAFE: only adopt portfolios this user OWNS (user_id null = local-only, or
+// equal to me). A shared book joined on another device — which can land in local
+// before adoption ever runs — must never be re-stamped as mine.
 export async function pushAllLocal(): Promise<PushResult> {
   if (!cloudOn()) return { success: true, failed: [] };
   const failed: string[] = [];
+  const me = cloudUserId();
 
-  const portfolios = await select<Portfolio>("SELECT * FROM portfolios");
+  const allPortfolios = await select<Portfolio>("SELECT * FROM portfolios");
+  const portfolios = allPortfolios.filter((p) => p.user_id == null || p.user_id === me);
+  const ownedIds = new Set(portfolios.map((p) => p.id));
   if (!(await cloudUpsert("portfolios", portfolios.map((p) => ({ ...p, is_archived: !!p.is_archived })))))
     failed.push("portfolios");
 
@@ -33,11 +39,15 @@ export async function pushAllLocal(): Promise<PushResult> {
   if (!(await cloudUpsert("instruments", instruments as unknown as Record<string, unknown>[], "user_id,id")))
     failed.push("instruments");
 
-  const positions = await select<Position>("SELECT * FROM positions");
+  const positions = (await select<Position>("SELECT * FROM positions")).filter((p) =>
+    ownedIds.has(p.portfolio_id),
+  );
   if (!(await cloudUpsert("positions", positions as unknown as Record<string, unknown>[])))
     failed.push("positions");
 
-  const transactions = await select<Transaction>("SELECT * FROM transactions");
+  const transactions = (await select<Transaction>("SELECT * FROM transactions")).filter((t) =>
+    ownedIds.has(t.portfolio_id),
+  );
   if (!(await cloudUpsert("transactions", transactions as unknown as Record<string, unknown>[])))
     failed.push("transactions");
 
@@ -53,15 +63,31 @@ async function removeStale(table: string, keepIds: string[]): Promise<void> {
   await execute(`DELETE FROM ${table} WHERE id NOT IN (${ph})`, keepIds);
 }
 
+// Instruments are per-user in the cloud, but shared positions reference
+// instruments rebuilt locally (ensureInstrumentLocal). So keep any instrument
+// that's either in the cloud set OR still referenced by a local position.
+async function removeStaleInstruments(cloudIds: string[]): Promise<void> {
+  if (cloudIds.length === 0) {
+    await execute("DELETE FROM instruments WHERE id NOT IN (SELECT DISTINCT instrument_id FROM positions)");
+    return;
+  }
+  const ph = cloudIds.map(() => "?").join(",");
+  await execute(
+    `DELETE FROM instruments WHERE id NOT IN (${ph}) AND id NOT IN (SELECT DISTINCT instrument_id FROM positions)`,
+    cloudIds,
+  );
+}
+
 // Make local match the cloud. Upsert first (non-destructive), THEN remove rows
 // that no longer exist in the cloud — so a failure mid-upsert leaves local intact.
 export async function pullAll(): Promise<void> {
   if (!cloudOn()) return;
-  const [portfolios, instruments, positions, transactions] = await Promise.all([
+  const [portfolios, instruments, positions, transactions, members] = await Promise.all([
     cloudSelectAll<any>("portfolios"),
     cloudSelectAll<any>("instruments"),
     cloudSelectAll<any>("positions"),
     cloudSelectAll<any>("transactions"),
+    cloudSelectAll<any>("portfolio_members"),
   ]);
 
   for (const i of instruments) {
@@ -93,11 +119,29 @@ export async function pullAll(): Promise<void> {
     );
   }
 
+  // Shared positions can reference instruments this device never traded — rebuild
+  // them locally from their ids so the read model can join instrument data.
+  const haveInstr = new Set(
+    (await select<{ id: string }>("SELECT id FROM instruments")).map((r) => r.id),
+  );
+  for (const p of positions) {
+    if (!haveInstr.has(p.instrument_id)) await ensureInstrumentLocal(p.instrument_id);
+  }
+
+  // Mirror membership (fully derived from the cloud — wipe + refill).
+  await execute("DELETE FROM portfolio_members");
+  for (const m of members) {
+    await execute(
+      "INSERT OR REPLACE INTO portfolio_members (portfolio_id, user_id, role, email, joined_at) VALUES (?,?,?,?,?)",
+      [m.portfolio_id, m.user_id, m.role ?? "editor", m.email ?? null, m.joined_at ?? null],
+    );
+  }
+
   // All cloud rows are now in local; remove anything the cloud no longer has.
   await removeStale("transactions", transactions.map((t: any) => t.id));
   await removeStale("positions", positions.map((p: any) => p.id));
   await removeStale("portfolios", portfolios.map((p: any) => p.id));
-  await removeStale("instruments", instruments.map((i: any) => i.id));
+  await removeStaleInstruments(instruments.map((i: any) => i.id));
   await execute("DELETE FROM alerts WHERE position_id NOT IN (SELECT id FROM positions)");
 
   await backfillAlerts();
@@ -123,6 +167,7 @@ export async function clearLocalUserData(): Promise<void> {
   await execute("DELETE FROM transactions");
   await execute("DELETE FROM alerts");
   await execute("DELETE FROM positions");
+  await execute("DELETE FROM portfolio_members");
   await execute("DELETE FROM portfolios");
   await execute("DELETE FROM instruments");
 }
@@ -134,7 +179,7 @@ export function subscribeRealtime(onRemoteChange: () => void): void {
   if (!supabase || !cloudOn()) return;
   unsubscribeRealtime();
   const ch = supabase.channel("portfolio-sync");
-  for (const table of ["portfolios", "instruments", "positions", "transactions"]) {
+  for (const table of ["portfolios", "instruments", "positions", "transactions", "portfolio_members"]) {
     ch.on("postgres_changes", { event: "*", schema: "public", table }, onRemoteChange);
   }
   ch.subscribe();

@@ -5,6 +5,8 @@ import { RailYard } from "./components/RailYard";
 import { PositionDetail } from "./components/PositionDetail";
 import { TradeForm } from "./components/TradeForm";
 import { Login } from "./components/Login";
+import { ShareDialog } from "./components/ShareDialog";
+import { JoinDialog } from "./components/JoinDialog";
 import { fmtAud, fmtAudSigned, classForPnl } from "./lib/format";
 import { alertLabel } from "./lib/alerts";
 import "./App.css";
@@ -23,9 +25,15 @@ function App() {
   const [showForm, setShowForm] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [newPf, setNewPf] = useState<string | null>(null); // null = closed; "" = empty input
+  const [showShare, setShowShare] = useState(false);
+  const [showJoin, setShowJoin] = useState(false);
 
   const selectedPf = data.portfolios.find((p) => p.id === data.selectedId) ?? null;
   const detailRow = data.rows.find((r) => r.position.id === detailId) ?? null;
+
+  // Owner if the portfolio is local-only (no user_id yet) or stamped with my id.
+  const isOwner = !selectedPf?.user_id || selectedPf.user_id === data.user?.id;
+  const canShare = data.syncEnabled && !!data.user && !!selectedPf;
 
   async function runCommand(text: string) {
     const t = text.trim();
@@ -113,6 +121,9 @@ function App() {
             }}
           >
             <span>{p.name}</span>
+            {(data.memberCounts[p.id] ?? 0) >= 1 && (
+              <span className="v" title="shared portfolio">⛬ {data.memberCounts[p.id]}</span>
+            )}
           </div>
         ))}
         {newPf === null ? (
@@ -133,6 +144,11 @@ function App() {
             onBlur={createPf}
             placeholder="name + Enter"
           />
+        )}
+        {data.syncEnabled && data.user && (
+          <div className="add" onClick={() => setShowJoin(true)} title="Join with an invite code">
+            ↳ Join shared
+          </div>
         )}
 
         {data.syncEnabled && data.user && (
@@ -169,6 +185,15 @@ function App() {
           >
             {data.refreshing ? "↻ …" : "↻ Refresh"}
           </button>
+          {canShare && (
+            <button
+              className="btn"
+              onClick={() => setShowShare(true)}
+              title={isOwner ? "Share this portfolio" : "Members & leave"}
+            >
+              ⛬ {isOwner ? "Share" : "Members"}
+            </button>
+          )}
           <button className="btn primary" onClick={() => setShowForm(true)}>
             + Trade
           </button>
@@ -236,6 +261,26 @@ function App() {
       )}
       {detailRow && (
         <PositionDetail row={detailRow} onClose={() => setDetailId(null)} onChanged={data.refresh} />
+      )}
+
+      {showShare && selectedPf && data.user && (
+        <ShareDialog
+          portfolio={selectedPf}
+          userId={data.user.id}
+          isOwner={isOwner}
+          onClose={() => setShowShare(false)}
+          onChanged={data.syncNow}
+        />
+      )}
+      {showJoin && (
+        <JoinDialog
+          onClose={() => setShowJoin(false)}
+          onJoin={async (code) => {
+            const res = await data.joinPortfolio(code);
+            if (res.portfolioId) data.select(res.portfolioId);
+            return res;
+          }}
+        />
       )}
 
       {data.toasts.length > 0 && (

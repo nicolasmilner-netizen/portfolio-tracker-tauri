@@ -78,6 +78,16 @@ export interface Transaction {
   created_at: string;
 }
 
+export type MemberRole = "owner" | "editor";
+
+export interface PortfolioMember {
+  portfolio_id: string;
+  user_id: string;
+  role: MemberRole;
+  email: string | null;
+  joined_at: string | null;
+}
+
 export interface Alert {
   id: string;
   position_id: string;

@@ -19,6 +19,12 @@ pub fn run() {
             sql: include_str!("../migrations/0002_alerts_unique.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 3,
+            description: "shared portfolios: local members mirror",
+            sql: include_str!("../migrations/0003_shared_members.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()

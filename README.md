@@ -45,9 +45,26 @@ Built in ordered, independently-runnable milestones (see the implementation plan
 - [x] **M4** — Candlestick chart (TradingView Lightweight Charts) in the position detail, with entry/stop/TP1/TP2 price lines; Rust `fetch_candles` (Yahoo OHLC)
 - [x] **M5** — Stop/TP alerts: armed from each position's plan (unique per position+type), evaluated on every price refresh; native desktop notification + in-app toast on a crossing
 - [x] **M6** — Supabase auth (email/password) + cross-device sync: first-login adoption (guarded), write-through on mutations, pull (upsert-then-remove-stale), realtime; RLS per user ← v1 release
+- [x] **M8** — Shared portfolios: membership-based RLS, single-use invite codes (`create_invite` / `redeem_invite` RPCs), full collaborators (combined book), Share/Join/Members UI
 - [ ] **M7** — Basic CSV import (PapaParse + column-mapping + dedup)
 
 Full plan: `~/.claude/plans/i-want-to-create-shiny-sparrow.md`.
+
+### Shared portfolios (M8)
+
+Any portfolio can be shared with other accounts. The owner generates a **single-use code**
+(`create_invite`); whoever redeems it (`redeem_invite`) becomes a **full collaborator** — one combined
+book everyone can add/edit/delete trades in. Access is enforced by **portfolio-membership RLS**
+(`can_access_portfolio` = you own it OR you're a member), so solo portfolios are unaffected. Members
+reconstruct any instrument they're missing from its deterministic id, so instruments stay per-user.
+
+**Cloud setup:** run `supabase/schema_shared.sql` once in the Supabase SQL editor (after `schema.sql`).
+The local app picks up its own migration (`0003`) automatically on next launch.
+
+Known v1 limitations: if two members open the *same* instrument+direction in a shared book before a
+sync, you may briefly see only one of the two until trades consolidate; deleting your account
+cascade-removes trades you authored from shared books. Per-trade attribution isn't surfaced (the member
+list is the social layer).
 
 ## Reference
 

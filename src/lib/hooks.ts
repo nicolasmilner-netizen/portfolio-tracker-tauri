@@ -14,6 +14,7 @@ import {
   unsubscribeRealtime,
   clearLocalUserData,
 } from "./sync";
+import { redeemInvite } from "./sharing";
 import type { Portfolio } from "./types";
 import type { EnrichedPosition, PortfolioTotals } from "./repo";
 
@@ -30,6 +31,7 @@ export interface AppData {
   notTauri: boolean;
   error: string | null;
   portfolios: Portfolio[];
+  memberCounts: Record<string, number>;
   selectedId: string | null;
   select: (id: string) => void;
   rows: EnrichedPosition[];
@@ -48,6 +50,8 @@ export interface AppData {
   user: AuthUser | null;
   syncing: boolean;
   signOut: () => Promise<void>;
+  syncNow: () => Promise<void>;
+  joinPortfolio: (code: string) => Promise<{ error?: string; portfolioId?: string }>;
 }
 
 const POLL_MS = 90_000;
@@ -57,6 +61,7 @@ export function useAppData(): AppData {
   const [notTauri, setNotTauri] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [portfolios, setPortfolios] = useState<Portfolio[]>([]);
+  const [memberCounts, setMemberCounts] = useState<Record<string, number>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [rows, setRows] = useState<EnrichedPosition[]>([]);
   const [totals, setTotals] = useState<PortfolioTotals | null>(null);
@@ -108,6 +113,7 @@ export function useAppData(): AppData {
       const pf = await repo.listPortfolios();
       setPortfolios(pf);
       setSelectedId((cur) => (cur && pf.some((p) => p.id === cur) ? cur : pf[0]?.id ?? null));
+      setMemberCounts(await repo.memberCounts());
     })();
   }, [tick, ready]);
 
@@ -233,12 +239,25 @@ export function useAppData(): AppData {
   const signOut = useCallback(async () => {
     await authSignOut();
   }, []);
+  const syncNow = useCallback(async () => {
+    if (!supabaseEnabled) return;
+    await pullAll();
+    setTick((t) => t + 1);
+  }, []);
+  const joinPortfolio = useCallback(async (code: string) => {
+    const res = await redeemInvite(code);
+    if (res.error) return { error: res.error };
+    await pullAll();
+    setTick((t) => t + 1);
+    return { portfolioId: res.portfolioId };
+  }, []);
 
   return {
     ready,
     notTauri,
     error,
     portfolios,
+    memberCounts,
     selectedId,
     select: setSelectedId,
     rows,
@@ -256,5 +275,7 @@ export function useAppData(): AppData {
     user,
     syncing,
     signOut,
+    syncNow,
+    joinPortfolio,
   };
 }
