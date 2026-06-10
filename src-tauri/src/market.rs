@@ -137,3 +137,94 @@ pub async fn fetch_fx(bases: Vec<String>) -> Vec<FxOut> {
     let wanted: Vec<&String> = bases.iter().filter(|b| b.as_str() != "AUD").collect();
     futures::future::join_all(wanted.into_iter().map(|b| fetch_one_fx(&client, b))).await
 }
+
+// ---- Candles (Yahoo chart OHLC) ----
+
+#[derive(Serialize)]
+pub struct Candle {
+    pub time: i64, // unix seconds (used as a Lightweight Charts UTCTimestamp)
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+}
+
+#[derive(Deserialize)]
+struct YChartC {
+    chart: YInnerC,
+}
+#[derive(Deserialize)]
+struct YInnerC {
+    result: Option<Vec<YResultC>>,
+}
+#[derive(Deserialize)]
+struct YResultC {
+    timestamp: Option<Vec<i64>>,
+    indicators: YIndicators,
+}
+#[derive(Deserialize)]
+struct YIndicators {
+    quote: Vec<YQuoteC>,
+}
+#[derive(Deserialize)]
+struct YQuoteC {
+    open: Vec<Option<f64>>,
+    high: Vec<Option<f64>>,
+    low: Vec<Option<f64>>,
+    close: Vec<Option<f64>>,
+}
+
+/// Daily (or given interval) OHLC candles for a Yahoo symbol. Null gaps dropped.
+#[tauri::command]
+pub async fn fetch_candles(
+    symbol: String,
+    range: Option<String>,
+    interval: Option<String>,
+) -> Vec<Candle> {
+    let range = range.unwrap_or_else(|| "6mo".to_string());
+    let interval = interval.unwrap_or_else(|| "1d".to_string());
+    let client = match reqwest::Client::builder().user_agent(UA).build() {
+        Ok(c) => c,
+        Err(_) => return vec![],
+    };
+    let url = format!(
+        "https://query1.finance.yahoo.com/v8/finance/chart/{}?range={}&interval={}",
+        symbol, range, interval
+    );
+    let parsed: Result<YChartC, reqwest::Error> = async {
+        let resp = client.get(&url).send().await?.error_for_status()?;
+        resp.json::<YChartC>().await
+    }
+    .await;
+
+    let r = match parsed.ok().and_then(|yc| yc.chart.result.and_then(|mut r| r.drain(..).next())) {
+        Some(r) => r,
+        None => return vec![],
+    };
+    let ts = match r.timestamp {
+        Some(t) => t,
+        None => return vec![],
+    };
+    let q = match r.indicators.quote.into_iter().next() {
+        Some(q) => q,
+        None => return vec![],
+    };
+    let mut out = Vec::with_capacity(ts.len());
+    for i in 0..ts.len() {
+        if let (Some(o), Some(h), Some(l), Some(c)) = (
+            q.open.get(i).copied().flatten(),
+            q.high.get(i).copied().flatten(),
+            q.low.get(i).copied().flatten(),
+            q.close.get(i).copied().flatten(),
+        ) {
+            out.push(Candle {
+                time: ts[i],
+                open: o,
+                high: h,
+                low: l,
+                close: c,
+            });
+        }
+    }
+    out
+}

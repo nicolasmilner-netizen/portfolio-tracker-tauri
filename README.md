@@ -42,7 +42,7 @@ Built in ordered, independently-runnable milestones (see the implementation plan
 - [x] **M1** — Data model: SQLite schema + migrations (tauri-plugin-sql), seeded currencies, DB layer + verification screen
 - [x] **M2** — Manual CRUD (portfolios / positions / transactions) + derived P&L; "Railyard" UI (stop→target rails + command console), Warm Paper theme
 - [x] **M3** — Live prices + FX: Rust fetchers (Yahoo quotes + frankfurter.dev FX), auto-refresh + manual Refresh, day P&L + AUD totals
-- [ ] **M4** — Charts (Lightweight Charts + entry/stop/TP lines)
+- [x] **M4** — Candlestick chart (TradingView Lightweight Charts) in the position detail, with entry/stop/TP1/TP2 price lines; Rust `fetch_candles` (Yahoo OHLC)
 - [ ] **M5** — Alerts (Rust evaluator + native + in-app notifications)
 - [ ] **M6** — Auth + cross-device sync (Supabase + outbox / Realtime) ← v1 release
 - [ ] **M7** — Basic CSV import (PapaParse + column-mapping + dedup)

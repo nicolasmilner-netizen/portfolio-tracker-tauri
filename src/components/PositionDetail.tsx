@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import * as repo from "../lib/repo";
+import { PriceChart } from "./PriceChart";
 import type { EnrichedPosition } from "../lib/repo";
 import {
   fmtAud,
@@ -97,7 +98,13 @@ export function PositionDetail({
           </button>
         </div>
 
-        <div className="chart-ph">candlestick chart with entry / stop / TP lines — coming in M4</div>
+        <PriceChart
+          symbol={instrument.yahoo_symbol ?? instrument.symbol}
+          entry={state.avgEntry > 0 ? state.avgEntry : null}
+          stop={position.stop_price}
+          tp1={position.tp1_price}
+          tp2={position.tp2_price}
+        />
 
         {state.status === "closed" && <div className="banner-warn">Position is closed (quantity 0).</div>}
 

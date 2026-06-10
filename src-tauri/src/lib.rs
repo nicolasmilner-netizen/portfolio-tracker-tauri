@@ -22,7 +22,8 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             market::fetch_quotes,
-            market::fetch_fx
+            market::fetch_fx,
+            market::fetch_candles
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
