@@ -9,6 +9,7 @@ import { ShareDialog } from "./components/ShareDialog";
 import { JoinDialog } from "./components/JoinDialog";
 import { ImportDialog } from "./components/ImportDialog";
 import { ConfirmSaleDialog } from "./components/ConfirmSaleDialog";
+import { StatsView } from "./components/StatsView";
 import type { EnrichedPosition } from "./lib/repo";
 import { fmtAud, fmtAudSigned, classForPnl } from "./lib/format";
 import { alertLabel } from "./lib/alerts";
@@ -31,6 +32,7 @@ function App() {
   const [showShare, setShowShare] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [view, setView] = useState<"rails" | "stats">("rails");
   const [confirmSale, setConfirmSale] = useState<{
     row: EnrichedPosition;
     level: "tp1" | "tp2" | "stop";
@@ -214,7 +216,21 @@ function App() {
           </button>
         </div>
 
+        {selectedPf && (
+          <div className="tabs">
+            <button className={view === "rails" ? "on" : ""} onClick={() => setView("rails")}>
+              Rails
+            </button>
+            <button className={view === "stats" ? "on" : ""} onClick={() => setView("stats")}>
+              Stats
+            </button>
+          </div>
+        )}
+
         {selectedPf ? (
+          view === "stats" ? (
+            <StatsView portfolioId={selectedPf.id} portfolioName={selectedPf.name} fx={data.fx} />
+          ) : (
           <>
             <div className="totals">
               <div className="t">
@@ -251,6 +267,7 @@ function App() {
               onAdd={() => setShowForm(true)}
             />
           </>
+          )
         ) : (
           <div className="empty">
             <b>No portfolio yet.</b>

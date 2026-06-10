@@ -30,6 +30,7 @@ import {
 import { toAud, type FxMap } from "./fx";
 import { cloudDelete, cloudOn, cloudUpsert } from "./cloud";
 import type { ParsedTrade } from "./csv";
+import type { PerfTx } from "./portfolio/performance";
 
 const uid = () => crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
@@ -822,6 +823,134 @@ export interface PortfolioTotals {
   costAud: number;
   riskAud: number;
   count: number;
+}
+
+// ---------------------------------------------------------------------------
+// Portfolio statistics (Stats tab) — aggregates over open AND closed positions
+// ---------------------------------------------------------------------------
+export interface PortfolioStats {
+  marketValueAud: number;
+  realizedAud: number;
+  unrealizedAud: number;
+  totalPnlAud: number;
+  realizedProceedsAud: number; // total cash returned by sells ("realized value")
+  investedAud: number; // total cost of all buys
+  feesAud: number;
+  dayPnlAud: number;
+  riskAud: number;
+  returnPct: number | null; // totalPnl / invested
+  openCount: number;
+  closedCount: number;
+  winRate: number | null; // % of closed positions with realized P&L > 0
+  best: { symbol: string; pnlAud: number } | null;
+  worst: { symbol: string; pnlAud: number } | null;
+  avgRr: number | null;
+  byMarket: { market: string; valueAud: number; pct: number }[];
+  topPositions: { symbol: string; valueAud: number; pct: number }[];
+}
+
+export interface PerfInputs {
+  txs: PerfTx[];
+  instruments: { id: string; yahooSymbol: string | null; ccy: string }[];
+  fxToAud: Record<string, number>;
+  firstTradeDate: string | null;
+}
+
+function marketOf(inst: Instrument): string {
+  if (inst.asset_class === "crypto") return "CRYPTO";
+  switch (inst.exchange_mic) {
+    case "XASX": return "ASX";
+    case "XHKG": return "HK";
+    default: return "US";
+  }
+}
+
+/** Summary stats + the inputs the performance chart needs, in one pass. */
+export async function loadPortfolioStats(
+  portfolioId: string,
+  fx: FxMap,
+): Promise<{ stats: PortfolioStats; perf: PerfInputs }> {
+  const rows = await listEnrichedPositions(portfolioId, fx, { includeClosed: true });
+
+  let marketValueAud = 0, realizedAud = 0, unrealizedAud = 0, realizedProceedsAud = 0;
+  let investedAud = 0, feesAud = 0, dayPnlAud = 0, riskAud = 0;
+  let openCount = 0, closedCount = 0, wins = 0;
+  let best: { symbol: string; pnlAud: number } | null = null;
+  let worst: { symbol: string; pnlAud: number } | null = null;
+  const rrs: number[] = [];
+  const marketVal = new Map<string, number>();
+  const posVals: { symbol: string; valueAud: number }[] = [];
+
+  const txs: PerfTx[] = [];
+  const instMap = new Map<string, { id: string; yahooSymbol: string | null; ccy: string }>();
+  const ccys = new Set<string>();
+  let firstTradeDate: string | null = null;
+
+  for (const r of rows) {
+    const ccy = r.instrument.native_currency_code;
+    ccys.add(ccy);
+    instMap.set(r.instrument.id, { id: r.instrument.id, yahooSymbol: r.instrument.yahoo_symbol, ccy });
+
+    const realized = toAud(r.state.realizedPnl, ccy, fx) ?? 0;
+    realizedAud += realized;
+    const unreal = r.state.status === "open" ? r.unrealizedAud ?? 0 : 0;
+    const posTotal = realized + unreal;
+    if (best === null || posTotal > best.pnlAud) best = { symbol: r.instrument.symbol, pnlAud: posTotal };
+    if (worst === null || posTotal < worst.pnlAud) worst = { symbol: r.instrument.symbol, pnlAud: posTotal };
+
+    if (r.state.status === "open") {
+      openCount++;
+      unrealizedAud += unreal;
+      marketValueAud += r.valueAud ?? 0;
+      dayPnlAud += r.dayChangeAud ?? 0;
+      const rpu = riskPerUnit(r.state.avgEntry, r.position.stop_price);
+      if (rpu != null && !r.rail.stopHit) riskAud += toAud(rpu * r.state.currentQty, ccy, fx) ?? 0;
+      if (r.rr1 != null) rrs.push(r.rr1);
+      const mkt = marketOf(r.instrument);
+      marketVal.set(mkt, (marketVal.get(mkt) ?? 0) + (r.valueAud ?? 0));
+      posVals.push({ symbol: r.instrument.symbol, valueAud: r.valueAud ?? 0 });
+    } else {
+      closedCount++;
+      if (r.state.realizedPnl > 0) wins++;
+    }
+
+    for (const t of r.transactions) {
+      const tccy = t.trade_currency_code;
+      const gross = t.quantity * t.price;
+      if (t.side === "buy") investedAud += toAud(gross + (t.fee ?? 0), tccy, fx) ?? 0;
+      else realizedProceedsAud += toAud(gross - (t.fee ?? 0), tccy, fx) ?? 0;
+      feesAud += toAud(t.fee ?? 0, tccy, fx) ?? 0;
+      const d = t.executed_at.slice(0, 10);
+      if (firstTradeDate === null || d < firstTradeDate) firstTradeDate = d;
+      txs.push({ instrumentId: r.instrument.id, ccy, side: t.side, quantity: t.quantity, price: t.price, fee: t.fee ?? 0, date: d });
+    }
+  }
+
+  const totalPnlAud = realizedAud + unrealizedAud;
+  const byMarket = [...marketVal.entries()]
+    .map(([market, valueAud]) => ({ market, valueAud, pct: marketValueAud > 0 ? (valueAud / marketValueAud) * 100 : 0 }))
+    .sort((a, b) => b.valueAud - a.valueAud);
+  const topPositions = posVals
+    .sort((a, b) => b.valueAud - a.valueAud)
+    .slice(0, 6)
+    .map((p) => ({ ...p, pct: marketValueAud > 0 ? (p.valueAud / marketValueAud) * 100 : 0 }));
+
+  const fxToAud: Record<string, number> = { AUD: 1 };
+  for (const c of ccys) fxToAud[c] = toAud(1, c, fx) ?? 1;
+
+  return {
+    stats: {
+      marketValueAud, realizedAud, unrealizedAud, totalPnlAud, realizedProceedsAud,
+      investedAud, feesAud, dayPnlAud, riskAud,
+      returnPct: investedAud > 0 ? (totalPnlAud / investedAud) * 100 : null,
+      openCount, closedCount,
+      winRate: closedCount > 0 ? (wins / closedCount) * 100 : null,
+      best, worst,
+      avgRr: rrs.length ? rrs.reduce((a, b) => a + b, 0) / rrs.length : null,
+      byMarket, topPositions,
+    },
+    perf: { txs, instruments: [...instMap.values()], fxToAud, firstTradeDate },
+  };
 }
 
 export function portfolioTotals(rows: EnrichedPosition[], fx: FxMap): PortfolioTotals {
