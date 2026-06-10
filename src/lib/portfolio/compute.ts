@@ -169,6 +169,8 @@ export interface ExitMilestone {
   qty: number | null;
   /** Reached: the triggered alert (sticky) OR the live price is at/through it. */
   hit: boolean;
+  /** A sale has been logged/confirmed for this target (a tagged exit fill exists). */
+  actioned: boolean;
 }
 
 export interface ExitPlan {
@@ -190,9 +192,11 @@ export function exitPlan(p: {
   tp1: number | null | undefined;
   tp1Qty: number | null | undefined;
   tp1Hit?: boolean;
+  tp1Actioned?: boolean;
   tp2: number | null | undefined;
   tp2Qty: number | null | undefined;
   tp2Hit?: boolean;
+  tp2Actioned?: boolean;
 }): ExitPlan {
   const long = p.direction === "long";
   const reached = (price: number) =>
@@ -200,9 +204,9 @@ export function exitPlan(p: {
 
   const milestones: ExitMilestone[] = [];
   if (p.tp1 != null)
-    milestones.push({ label: "TP1", price: p.tp1, qty: p.tp1Qty ?? null, hit: !!p.tp1Hit || reached(p.tp1) });
+    milestones.push({ label: "TP1", price: p.tp1, qty: p.tp1Qty ?? null, hit: !!p.tp1Hit || reached(p.tp1), actioned: !!p.tp1Actioned });
   if (p.tp2 != null)
-    milestones.push({ label: "TP2", price: p.tp2, qty: p.tp2Qty ?? null, hit: !!p.tp2Hit || reached(p.tp2) });
+    milestones.push({ label: "TP2", price: p.tp2, qty: p.tp2Qty ?? null, hit: !!p.tp2Hit || reached(p.tp2), actioned: !!p.tp2Actioned });
 
   const next = milestones.find((m) => !m.hit) ?? null;
   return {

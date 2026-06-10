@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import * as repo from "../lib/repo";
 import { PriceChart } from "./PriceChart";
+import { ConfirmSaleDialog } from "./ConfirmSaleDialog";
 import type { EnrichedPosition } from "../lib/repo";
 import {
   fmtAud,
@@ -37,6 +38,7 @@ export function PositionDetail({
   const [lastPx, setLastPx] = useState(str(row.lastPrice));
   const [busy, setBusy] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
+  const [confirmSale, setConfirmSale] = useState<{ level: "tp1" | "tp2"; price: number } | null>(null);
 
   async function savePlan() {
     setBusy(true);
@@ -170,24 +172,41 @@ export function PositionDetail({
 
         {row.plan.milestones.length > 0 && (
           <div className="exit-plan">
-            {row.plan.milestones.map((m) => (
-              <div className={`exit-row${m.hit ? " hit" : ""}`} key={m.label}>
-                <span className="el">
-                  {m.label}{" "}
-                  {m.hit ? (
-                    <span className="up">✓ hit</span>
-                  ) : row.plan.activeLabel === m.label ? (
-                    <span className="note-dim">· next</span>
-                  ) : (
-                    <span className="note-dim">· pending</span>
-                  )}
-                </span>
-                <span className="er">
-                  {fmtPrice(m.price, ccy)} {ccy}
-                  {m.qty != null ? ` · sell ${fmtQty(m.qty)}` : ""}
-                </span>
-              </div>
-            ))}
+            {row.plan.milestones.map((m) => {
+              const sold = row.transactions
+                .filter((t) => t.external_ref === m.label.toLowerCase())
+                .reduce((s, t) => s + t.quantity, 0);
+              return (
+                <div className={`exit-row${m.actioned ? " sold" : m.hit ? " hit" : ""}`} key={m.label}>
+                  <span className="el">
+                    {m.label}{" "}
+                    {m.actioned ? (
+                      <span className="up">✓ sold {fmtQty(sold)}</span>
+                    ) : m.hit ? (
+                      <span className="up">✓ hit</span>
+                    ) : row.plan.activeLabel === m.label ? (
+                      <span className="note-dim">· next</span>
+                    ) : (
+                      <span className="note-dim">· pending</span>
+                    )}
+                  </span>
+                  <span className="right">
+                    <span className="er">
+                      {fmtPrice(m.price, ccy)} {ccy}
+                      {m.qty != null ? ` · ${fmtQty(m.qty)}u` : ""}
+                    </span>
+                    {m.hit && !m.actioned && state.currentQty > 0 && (
+                      <button
+                        className="btn micro primary"
+                        onClick={() => setConfirmSale({ level: m.label.toLowerCase() as "tp1" | "tp2", price: m.price })}
+                      >
+                        Log sale
+                      </button>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
             {row.plan.allHit && <div className="note-dim" style={{ marginTop: 4 }}>All targets reached.</div>}
           </div>
         )}
@@ -213,6 +232,19 @@ export function PositionDetail({
             {confirmDel ? "Click again to confirm" : "Delete position"}
           </button>
         </div>
+
+        {confirmSale && (
+          <ConfirmSaleDialog
+            row={row}
+            level={confirmSale.level}
+            defaultPrice={confirmSale.price}
+            onClose={() => setConfirmSale(null)}
+            onDone={() => {
+              setConfirmSale(null);
+              onChanged();
+            }}
+          />
+        )}
       </div>
     </div>
   );

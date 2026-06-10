@@ -482,20 +482,53 @@ export async function addTransaction(input: {
   tradeCurrency: string;
   executedAt?: string;
   note?: string | null;
+  externalRef?: string | null;
 }): Promise<void> {
   await execute(
     `INSERT INTO transactions
-      (id, position_id, portfolio_id, side, quantity, price, fee, trade_currency_code, executed_at, note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, position_id, portfolio_id, side, quantity, price, fee, trade_currency_code, executed_at, external_ref, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       uid(), input.positionId, input.portfolioId, input.side, input.quantity, input.price,
-      input.fee ?? 0, input.tradeCurrency, input.executedAt ?? nowIso(), input.note ?? null, nowIso(),
+      input.fee ?? 0, input.tradeCurrency, input.executedAt ?? nowIso(), input.externalRef ?? null, input.note ?? null, nowIso(),
     ],
   );
   await refreshPositionStatus(input.positionId, input.direction);
   await syncAlertsForPosition(input.positionId);
   await pushPositionRow(input.positionId);
   await pushTransactionsForPosition(input.positionId);
+}
+
+/**
+ * Log the actual fill that confirms a hit alert (TP1 / TP2 / stop). The closing
+ * side is derived from direction; the fill is tagged with the level so the UI can
+ * mark that target "sold" and stop prompting. The app never does this on its own —
+ * it's the user confirming a real fill.
+ */
+export async function logExit(input: {
+  positionId: string;
+  portfolioId: string;
+  direction: Direction;
+  tradeCurrency: string;
+  level: "tp1" | "tp2" | "stop";
+  quantity: number;
+  price: number;
+  fee?: number;
+  executedAt?: string;
+}): Promise<void> {
+  await addTransaction({
+    positionId: input.positionId,
+    portfolioId: input.portfolioId,
+    direction: input.direction,
+    side: input.direction === "long" ? "sell" : "buy",
+    quantity: input.quantity,
+    price: input.price,
+    fee: input.fee ?? 0,
+    tradeCurrency: input.tradeCurrency,
+    executedAt: input.executedAt,
+    externalRef: input.level,
+    note: `${input.level.toUpperCase()} exit`,
+  });
 }
 
 export async function deletePosition(id: string): Promise<void> {
@@ -554,14 +587,20 @@ export async function syncAlertsForPosition(positionId: string): Promise<void> {
   const present = levels.filter((l) => l.price != null);
 
   for (const l of present) {
+    // Preserve a triggered alert when its price level is UNCHANGED — so logging a
+    // fill (or any other edit) doesn't re-arm an already-hit TP and re-fire its
+    // toast. Only a genuinely changed threshold re-arms.
     await execute(
       `INSERT INTO alerts (id, position_id, alert_type, threshold_price, direction_trigger, status, armed_at)
        VALUES (?, ?, ?, ?, ?, 'armed', ?)
        ON CONFLICT(position_id, alert_type) DO UPDATE SET
-         threshold_price = excluded.threshold_price,
          direction_trigger = excluded.direction_trigger,
-         status = 'armed', armed_at = excluded.armed_at,
-         triggered_at = NULL, triggered_price = NULL, notified_at = NULL`,
+         status          = CASE WHEN alerts.threshold_price = excluded.threshold_price THEN alerts.status          ELSE 'armed' END,
+         armed_at        = CASE WHEN alerts.threshold_price = excluded.threshold_price THEN alerts.armed_at        ELSE excluded.armed_at END,
+         triggered_at    = CASE WHEN alerts.threshold_price = excluded.threshold_price THEN alerts.triggered_at    ELSE NULL END,
+         triggered_price = CASE WHEN alerts.threshold_price = excluded.threshold_price THEN alerts.triggered_price ELSE NULL END,
+         notified_at     = CASE WHEN alerts.threshold_price = excluded.threshold_price THEN alerts.notified_at     ELSE NULL END,
+         threshold_price = excluded.threshold_price`,
       [uid(), positionId, l.type, l.price, l.trig, nowIso()],
     );
   }
@@ -741,9 +780,11 @@ export async function listEnrichedPositions(
       tp1: position.tp1_price,
       tp1Qty: position.tp1_qty_pct,
       tp1Hit: posAlerts.some((a) => a.alert_type === "tp1" && a.status === "triggered"),
+      tp1Actioned: transactions.some((t) => t.external_ref === "tp1"),
       tp2: position.tp2_price,
       tp2Qty: position.tp2_qty_pct,
       tp2Hit: posAlerts.some((a) => a.alert_type === "tp2" && a.status === "triggered"),
+      tp2Actioned: transactions.some((t) => t.external_ref === "tp2"),
     });
 
     return {

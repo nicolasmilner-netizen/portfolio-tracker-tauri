@@ -20,6 +20,7 @@ import type { EnrichedPosition, PortfolioTotals } from "./repo";
 
 export interface Toast {
   id: string;
+  positionId: string;
   symbol: string;
   type: string;
   price: number;
@@ -198,6 +199,7 @@ export function useAppData(): AppData {
           [
             ...triggered.map((t) => ({
               id: t.alertId,
+              positionId: t.positionId,
               symbol: t.symbol,
               type: t.alertType,
               price: t.price,

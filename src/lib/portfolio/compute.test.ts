@@ -54,6 +54,18 @@ test("exitPlan: short direction — reached when price falls to/through the targ
   assert.equal(p.activeLabel, "TP2");
 });
 
+test("exitPlan: actioned flag reflects a logged sale, independent of hit/active", () => {
+  const p = exitPlan({
+    direction: "long", last: 112,
+    tp1: 110, tp1Qty: 50, tp1Actioned: true,
+    tp2: 120, tp2Qty: 50,
+  });
+  assert.equal(p.milestones[0].hit, true);
+  assert.equal(p.milestones[0].actioned, true); // sale logged
+  assert.equal(p.milestones[1].actioned, false);
+  assert.equal(p.activeLabel, "TP2"); // active still driven by price, not by actioned
+});
+
 test("exitPlan: no targets set -> empty plan, not allHit", () => {
   const p = exitPlan({ direction: "long", last: 100, tp1: null, tp1Qty: null, tp2: null, tp2Qty: null });
   assert.equal(p.milestones.length, 0);

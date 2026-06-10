@@ -293,7 +293,8 @@ body { margin: 0; }
 .exit-row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--bd); font-size: 12.5px; }
 .exit-row:last-child { border-bottom: none; }
 .exit-row .el { font-weight: 700; }
-.exit-row.hit .el { color: var(--up); }
+.exit-row.hit .el, .exit-row.sold .el { color: var(--up); }
+.exit-row .right { display: flex; align-items: center; gap: 8px; }
 .exit-row .er { font-variant-numeric: tabular-nums; color: var(--mut); }
 
 .detail-stat { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--bd); font-size: 13px; }
@@ -362,6 +363,7 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var
 .toast.tp { border-left-color: var(--up); }
 .toast-h { font-weight: 700; font-size: 13px; }
 .toast-b { color: var(--mut); font-size: 12px; margin-top: 2px; }
+.toast-actions { display: flex; gap: 6px; margin-top: 8px; }
 
 /* ---- login ---- */
 .login-wrap {

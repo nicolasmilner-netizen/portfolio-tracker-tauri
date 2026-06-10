@@ -8,6 +8,8 @@ import { Login } from "./components/Login";
 import { ShareDialog } from "./components/ShareDialog";
 import { JoinDialog } from "./components/JoinDialog";
 import { ImportDialog } from "./components/ImportDialog";
+import { ConfirmSaleDialog } from "./components/ConfirmSaleDialog";
+import type { EnrichedPosition } from "./lib/repo";
 import { fmtAud, fmtAudSigned, classForPnl } from "./lib/format";
 import { alertLabel } from "./lib/alerts";
 import "./App.css";
@@ -29,6 +31,12 @@ function App() {
   const [showShare, setShowShare] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [confirmSale, setConfirmSale] = useState<{
+    row: EnrichedPosition;
+    level: "tp1" | "tp2" | "stop";
+    price: number;
+    toastId: string;
+  } | null>(null);
 
   const selectedPf = data.portfolios.find((p) => p.id === data.selectedId) ?? null;
   const detailRow = data.rows.find((r) => r.position.id === detailId) ?? null;
@@ -302,22 +310,50 @@ function App() {
 
       {data.toasts.length > 0 && (
         <div className="toasts">
-          {data.toasts.map((t) => (
-            <div
-              key={t.id}
-              className={`toast ${t.type === "stop" ? "stop" : "tp"}`}
-              onClick={() => data.dismissToast(t.id)}
-              title="dismiss"
-            >
-              <div className="toast-h">
-                🔔 {t.symbol} · {alertLabel(t.type)} hit
+          {data.toasts.map((t) => {
+            const row = data.rows.find((x) => x.position.id === t.positionId);
+            return (
+              <div key={t.id} className={`toast ${t.type === "stop" ? "stop" : "tp"}`}>
+                <div className="toast-h">
+                  🔔 {t.symbol} · {alertLabel(t.type)} hit
+                </div>
+                <div className="toast-b">
+                  price {t.price} crossed {t.threshold}
+                </div>
+                <div className="toast-actions">
+                  {row && (
+                    <button
+                      className="btn micro primary"
+                      onClick={() =>
+                        setConfirmSale({ row, level: t.type as "tp1" | "tp2" | "stop", price: t.threshold, toastId: t.id })
+                      }
+                    >
+                      Log sale
+                    </button>
+                  )}
+                  <button className="btn micro ghost" onClick={() => data.dismissToast(t.id)}>
+                    Dismiss
+                  </button>
+                </div>
               </div>
-              <div className="toast-b">
-                price {t.price} crossed {t.threshold}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+
+      {confirmSale && (
+        <ConfirmSaleDialog
+          row={confirmSale.row}
+          level={confirmSale.level}
+          defaultPrice={confirmSale.price}
+          onClose={() => setConfirmSale(null)}
+          onDone={() => {
+            data.dismissToast(confirmSale.toastId);
+            data.refresh();
+            data.marketRefresh();
+            setConfirmSale(null);
+          }}
+        />
       )}
     </div>
   );
