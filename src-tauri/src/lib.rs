@@ -25,6 +25,12 @@ pub fn run() {
             sql: include_str!("../migrations/0003_shared_members.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 4,
+            description: "durable pending-cloud-push set (sync safety)",
+            sql: include_str!("../migrations/0004_sync_pending.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()

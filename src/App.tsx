@@ -7,6 +7,7 @@ import { TradeForm } from "./components/TradeForm";
 import { Login } from "./components/Login";
 import { ShareDialog } from "./components/ShareDialog";
 import { JoinDialog } from "./components/JoinDialog";
+import { ImportDialog } from "./components/ImportDialog";
 import { fmtAud, fmtAudSigned, classForPnl } from "./lib/format";
 import { alertLabel } from "./lib/alerts";
 import "./App.css";
@@ -27,6 +28,7 @@ function App() {
   const [newPf, setNewPf] = useState<string | null>(null); // null = closed; "" = empty input
   const [showShare, setShowShare] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
+  const [showImport, setShowImport] = useState(false);
 
   const selectedPf = data.portfolios.find((p) => p.id === data.selectedId) ?? null;
   const detailRow = data.rows.find((r) => r.position.id === detailId) ?? null;
@@ -194,6 +196,11 @@ function App() {
               ⛬ {isOwner ? "Share" : "Members"}
             </button>
           )}
+          {selectedPf && (
+            <button className="btn" onClick={() => setShowImport(true)} title="Import trades from a CSV">
+              ⇪ Import
+            </button>
+          )}
           <button className="btn primary" onClick={() => setShowForm(true)}>
             + Trade
           </button>
@@ -279,6 +286,16 @@ function App() {
             const res = await data.joinPortfolio(code);
             if (res.portfolioId) data.select(res.portfolioId);
             return res;
+          }}
+        />
+      )}
+      {showImport && data.selectedId && (
+        <ImportDialog
+          portfolioId={data.selectedId}
+          onClose={() => setShowImport(false)}
+          onDone={() => {
+            data.refresh();
+            data.marketRefresh();
           }}
         />
       )}

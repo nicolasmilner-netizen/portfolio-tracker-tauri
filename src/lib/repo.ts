@@ -27,9 +27,48 @@ import {
 } from "./portfolio/compute";
 import { toAud, type FxMap } from "./fx";
 import { cloudDelete, cloudOn, cloudUpsert } from "./cloud";
+import type { ParsedTrade } from "./csv";
 
 const uid = () => crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
+
+// ---- durable "needs cloud push" set (see migration 0004) ----
+async function markPending(table: string, id: string): Promise<void> {
+  await execute("INSERT OR IGNORE INTO sync_pending (table_name, row_id) VALUES (?, ?)", [table, id]);
+}
+async function clearPending(table: string, id: string): Promise<void> {
+  await execute("DELETE FROM sync_pending WHERE table_name = ? AND row_id = ?", [table, id]);
+}
+
+/**
+ * Retry any local rows whose cloud push previously failed (best-effort write-through
+ * can leave a row local-only on a network blip / RLS rejection). Called at the start
+ * of every pull so transient failures self-heal before stale-deletion runs.
+ */
+export async function flushPendingPushes(): Promise<void> {
+  if (!cloudOn()) return;
+  const pend = await select<{ table_name: string; row_id: string }>(
+    "SELECT table_name, row_id FROM sync_pending",
+  );
+  if (!pend.length) return;
+  const positionIds = new Set<string>();
+  for (const p of pend) {
+    if (p.table_name === "positions") {
+      positionIds.add(p.row_id);
+    } else {
+      const tx = (await select<{ position_id: string }>(
+        "SELECT position_id FROM transactions WHERE id = ?",
+        [p.row_id],
+      ))[0];
+      if (tx) positionIds.add(tx.position_id);
+      else await clearPending("transactions", p.row_id); // row gone locally — drop the stale marker
+    }
+  }
+  for (const id of positionIds) {
+    await pushPositionRow(id);
+    await pushTransactionsForPosition(id);
+  }
+}
 
 // ---- cloud write-through helpers (no-op unless logged in) ----
 async function pushPortfolioRow(id: string): Promise<void> {
@@ -42,15 +81,28 @@ async function pushInstrumentRow(id: string): Promise<void> {
   const r = (await select<Instrument>("SELECT * FROM instruments WHERE id = ?", [id]))[0];
   if (r) await cloudUpsert("instruments", [{ ...r }], "user_id,id");
 }
-async function pushPositionRow(id: string): Promise<void> {
-  if (!cloudOn()) return;
+/** Returns true on success. On failure the row stays in sync_pending so the next
+ *  pull retries it AND won't stale-delete it (preventing silent data loss). */
+async function pushPositionRow(id: string): Promise<boolean> {
+  if (!cloudOn()) return true;
   const r = (await select<Position>("SELECT * FROM positions WHERE id = ?", [id]))[0];
-  if (r) await cloudUpsert("positions", [{ ...r }]);
+  if (!r) {
+    await clearPending("positions", id);
+    return true;
+  }
+  await markPending("positions", id);
+  const ok = await cloudUpsert("positions", [{ ...r }]);
+  if (ok) await clearPending("positions", id);
+  return ok;
 }
-async function pushTransactionsForPosition(positionId: string): Promise<void> {
-  if (!cloudOn()) return;
+async function pushTransactionsForPosition(positionId: string): Promise<boolean> {
+  if (!cloudOn()) return true;
   const rows = await select<Transaction>("SELECT * FROM transactions WHERE position_id = ?", [positionId]);
-  if (rows.length) await cloudUpsert("transactions", rows as unknown as Record<string, unknown>[]);
+  if (!rows.length) return true;
+  for (const t of rows) await markPending("transactions", t.id);
+  const ok = await cloudUpsert("transactions", rows as unknown as Record<string, unknown>[]);
+  if (ok) for (const t of rows) await clearPending("transactions", t.id);
+  return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -119,6 +171,14 @@ export async function renamePortfolio(id: string, name: string): Promise<void> {
 
 /** Delete a portfolio and everything under it. */
 export async function deletePortfolio(id: string): Promise<void> {
+  await execute(
+    "DELETE FROM sync_pending WHERE table_name = 'transactions' AND row_id IN (SELECT id FROM transactions WHERE portfolio_id = ?)",
+    [id],
+  );
+  await execute(
+    "DELETE FROM sync_pending WHERE table_name = 'positions' AND row_id IN (SELECT id FROM positions WHERE portfolio_id = ?)",
+    [id],
+  );
   await execute(
     "DELETE FROM alerts WHERE position_id IN (SELECT id FROM positions WHERE portfolio_id = ?)",
     [id],
@@ -296,6 +356,101 @@ export async function createTradeEntry(input: TradeEntryInput): Promise<string> 
   return positionId;
 }
 
+export interface ImportResult {
+  imported: number;
+  skipped: number; // duplicates (content_hash already present)
+  errors: { hash: string; message: string }[];
+  cloudFailed: number; // positions saved locally but whose cloud push failed (will retry on next sync)
+}
+
+/**
+ * Bulk-import mapped CSV trades (M7). Trades are replayed in chronological order
+ * so open/close state stays correct (a buy→sell-all→buy reopens a new position).
+ * Every fill carries a content_hash; a row whose hash already exists is skipped,
+ * so re-importing the same file is a no-op. Long-only in v1 (CSV exports don't
+ * carry direction). Cloud write-through happens once per touched position.
+ */
+export async function importParsedTrades(
+  portfolioId: string,
+  trades: ParsedTrade[],
+): Promise<ImportResult> {
+  const direction: Direction = "long";
+  // Deterministic replay order: by time, then buys before sells on a tie so a
+  // same-instant round trip can't sell before it buys (date-only / newest-first
+  // exports otherwise leave ordering to file order).
+  const ordered = [...trades].sort(
+    (a, b) =>
+      a.executedAt.localeCompare(b.executedAt) ||
+      (a.side === b.side ? 0 : a.side === "buy" ? -1 : 1),
+  );
+  const result: ImportResult = { imported: 0, skipped: 0, errors: [], cloudFailed: 0 };
+  const touched = new Set<string>(); // positionIds
+  const instruments = new Set<string>(); // instrumentIds
+  // Strictly-increasing created_at across the batch so same-timestamp fills keep a
+  // stable, correct fold order in the derived avg-cost/P&L (compute tiebreaks on it).
+  const baseMs = Date.now();
+
+  for (let i = 0; i < ordered.length; i++) {
+    const t = ordered[i];
+    const createdAt = new Date(baseMs + i).toISOString();
+    try {
+      const dup = await select<{ one: number }>(
+        "SELECT 1 AS one FROM transactions WHERE content_hash = ? LIMIT 1",
+        [t.contentHash],
+      );
+      if (dup[0]) {
+        result.skipped++;
+        continue;
+      }
+
+      const instrument = await findOrCreateInstrument({ symbol: t.symbol, market: t.market });
+      instruments.add(instrument.id);
+
+      const open = await select<Position>(
+        "SELECT id FROM positions WHERE portfolio_id = ? AND instrument_id = ? AND direction = ? AND status = 'open' LIMIT 1",
+        [portfolioId, instrument.id, direction],
+      );
+      let positionId: string;
+      if (open[0]) {
+        positionId = open[0].id;
+      } else {
+        positionId = uid();
+        const ts = nowIso();
+        await execute(
+          `INSERT INTO positions (id, portfolio_id, instrument_id, direction, status, cost_method, opened_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'open', 'average', ?, ?, ?)`,
+          [positionId, portfolioId, instrument.id, direction, t.executedAt, ts, ts],
+        );
+      }
+
+      await execute(
+        `INSERT INTO transactions
+          (id, position_id, portfolio_id, side, quantity, price, fee, trade_currency_code, executed_at, content_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [uid(), positionId, portfolioId, t.side, t.quantity, t.price, t.fee, instrument.native_currency_code, t.executedAt, t.contentHash, createdAt],
+      );
+
+      await refreshPositionStatus(positionId, direction);
+      touched.add(positionId);
+      result.imported++;
+    } catch (e) {
+      const msg = String(e);
+      // The ux_tx_hash unique index is a backstop for the explicit dedup check above.
+      if (/unique|constraint/i.test(msg)) result.skipped++;
+      else result.errors.push({ hash: t.contentHash, message: msg });
+    }
+  }
+
+  for (const id of instruments) await pushInstrumentRow(id);
+  for (const id of touched) {
+    await syncAlertsForPosition(id);
+    const okPos = await pushPositionRow(id);
+    const okTx = await pushTransactionsForPosition(id);
+    if (cloudOn() && (!okPos || !okTx)) result.cloudFailed++;
+  }
+  return result;
+}
+
 function hasPlan(i: Partial<TradeEntryInput>): boolean {
   return (
     i.stop != null || i.tp1 != null || i.tp1Pct != null || i.tp2 != null || i.tp2Pct != null
@@ -342,6 +497,11 @@ export async function addTransaction(input: {
 }
 
 export async function deletePosition(id: string): Promise<void> {
+  await execute(
+    "DELETE FROM sync_pending WHERE table_name = 'transactions' AND row_id IN (SELECT id FROM transactions WHERE position_id = ?)",
+    [id],
+  );
+  await execute("DELETE FROM sync_pending WHERE table_name = 'positions' AND row_id = ?", [id]);
   await execute("DELETE FROM alerts WHERE position_id = ?", [id]);
   await execute("DELETE FROM transactions WHERE position_id = ?", [id]);
   await execute("DELETE FROM positions WHERE id = ?", [id]);
@@ -350,6 +510,7 @@ export async function deletePosition(id: string): Promise<void> {
 
 export async function deleteTransaction(id: string, positionId: string, direction: Direction): Promise<void> {
   await execute("DELETE FROM transactions WHERE id = ?", [id]);
+  await clearPending("transactions", id);
   await refreshPositionStatus(positionId, direction);
   await syncAlertsForPosition(positionId);
   await cloudDelete("transactions", "id", [id]);
@@ -359,7 +520,7 @@ export async function deleteTransaction(id: string, positionId: string, directio
 /** Recompute and persist a position's open/closed status from its ledger. */
 async function refreshPositionStatus(positionId: string, direction: Direction): Promise<void> {
   const txs = await select<Transaction>(
-    "SELECT * FROM transactions WHERE position_id = ? ORDER BY executed_at",
+    "SELECT * FROM transactions WHERE position_id = ? ORDER BY executed_at, created_at, id",
     [positionId],
   );
   const state = computePositionState(txs, direction);

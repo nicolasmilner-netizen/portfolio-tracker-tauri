@@ -10,7 +10,7 @@
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { execute, select } from "./db";
 import { cloudOn, cloudSelectAll, cloudUpsert, cloudUserId } from "./cloud";
-import { backfillAlerts, ensureInstrumentLocal } from "./repo";
+import { backfillAlerts, ensureInstrumentLocal, flushPendingPushes } from "./repo";
 import { supabase } from "./supabase";
 import type { Instrument, Portfolio, Position, Transaction } from "./types";
 
@@ -55,12 +55,16 @@ export async function pushAllLocal(): Promise<PushResult> {
 }
 
 async function removeStale(table: string, keepIds: string[]): Promise<void> {
+  // Never delete a locally-created row whose cloud push hasn't been confirmed —
+  // otherwise a transient write-through failure becomes permanent data loss when a
+  // pull (which only sees cloud rows) deletes it. (`table` is an internal literal.)
+  const guard = `AND id NOT IN (SELECT row_id FROM sync_pending WHERE table_name = '${table}')`;
   if (keepIds.length === 0) {
-    await execute(`DELETE FROM ${table}`);
+    await execute(`DELETE FROM ${table} WHERE 1=1 ${guard}`);
     return;
   }
   const ph = keepIds.map(() => "?").join(",");
-  await execute(`DELETE FROM ${table} WHERE id NOT IN (${ph})`, keepIds);
+  await execute(`DELETE FROM ${table} WHERE id NOT IN (${ph}) ${guard}`, keepIds);
 }
 
 // Instruments are per-user in the cloud, but shared positions reference
@@ -82,6 +86,9 @@ async function removeStaleInstruments(cloudIds: string[]): Promise<void> {
 // that no longer exist in the cloud — so a failure mid-upsert leaves local intact.
 export async function pullAll(): Promise<void> {
   if (!cloudOn()) return;
+  // Retry any never-synced local rows first, so they're in the cloud set below and
+  // survive stale-deletion.
+  await flushPendingPushes();
   const [portfolios, instruments, positions, transactions, members] = await Promise.all([
     cloudSelectAll<any>("portfolios"),
     cloudSelectAll<any>("instruments"),
@@ -164,6 +171,7 @@ export async function syncOnLogin(): Promise<void> {
 }
 
 export async function clearLocalUserData(): Promise<void> {
+  await execute("DELETE FROM sync_pending");
   await execute("DELETE FROM transactions");
   await execute("DELETE FROM alerts");
   await execute("DELETE FROM positions");

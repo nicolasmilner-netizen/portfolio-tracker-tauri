@@ -46,9 +46,27 @@ Built in ordered, independently-runnable milestones (see the implementation plan
 - [x] **M5** — Stop/TP alerts: armed from each position's plan (unique per position+type), evaluated on every price refresh; native desktop notification + in-app toast on a crossing
 - [x] **M6** — Supabase auth (email/password) + cross-device sync: first-login adoption (guarded), write-through on mutations, pull (upsert-then-remove-stale), realtime; RLS per user ← v1 release
 - [x] **M8** — Shared portfolios: membership-based RLS, single-use invite codes (`create_invite` / `redeem_invite` RPCs), full collaborators (combined book), Share/Join/Members UI
-- [ ] **M7** — Basic CSV import (PapaParse + column-mapping + dedup)
+- [x] **M7** — CSV import: PapaParse + auto-guessed column mapping + live preview + `content_hash` dedup; replayed chronologically into the ledger
 
 Full plan: `~/.claude/plans/i-want-to-create-shiny-sparrow.md`.
+
+### CSV import (M7)
+
+**⇪ Import** on a portfolio opens a guided importer: pick a broker CSV → columns are auto-mapped (you can
+correct them) → choose the date format + a default market → live preview → import. Each row becomes one
+transaction; an occurrence-aware `content_hash` makes **re-importing the same file a no-op** while still
+allowing genuinely-identical same-day fills. Trades replay in chronological order (buys before sells on a
+tie) so a same-day round trip nets correctly. Long-only in v1 (broker exports don't carry direction).
+
+This path was hardened after an adversarial review: strict ISO-8601 date parsing (no silent
+local-timezone shifts / `new Date` coercion), time/year range validation, strict rejection of unrecognized
+mapped markets, and a **durable pending-push set** (`sync_pending`, migration `0004`) so a position whose
+cloud write fails is never deleted by a later pull and is retried automatically.
+
+Deferred (post-v1): EU decimal-comma numbers (target brokers use `.`); de-duping the *same* trades
+re-exported in a different date format/granularity (would need a broker trade-id — `external_ref` exists
+but is unused); precise source-line numbers in the error report (counts are correct; labels count data
+rows); progress/cancel UI for very large files.
 
 ### Shared portfolios (M8)
 
