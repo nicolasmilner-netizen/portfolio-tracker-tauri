@@ -3,8 +3,17 @@ import { inTauri } from "./db";
 import * as repo from "./repo";
 import { loadFxMap, type FxMap } from "./fx";
 import { refreshMarketData } from "./provider";
+import { fireAlertNotifications } from "./alerts";
 import type { Portfolio } from "./types";
 import type { EnrichedPosition, PortfolioTotals } from "./repo";
+
+export interface Toast {
+  id: string;
+  symbol: string;
+  type: string;
+  price: number;
+  threshold: number;
+}
 
 export interface AppData {
   ready: boolean;
@@ -18,11 +27,13 @@ export interface AppData {
   fx: FxMap;
   /** Re-read portfolios + positions from the DB. */
   refresh: () => void;
-  /** Fetch live quotes + FX for the selected portfolio. */
+  /** Fetch live quotes + FX for the selected portfolio, then evaluate alerts. */
   marketRefresh: () => void;
   refreshing: boolean;
   lastUpdated: string | null;
   marketError: string | null;
+  toasts: Toast[];
+  dismissToast: (id: string) => void;
 }
 
 const POLL_MS = 90_000;
@@ -40,6 +51,7 @@ export function useAppData(): AppData {
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [marketError, setMarketError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
 
   // Initial load.
   useEffect(() => {
@@ -50,6 +62,7 @@ export function useAppData(): AppData {
     (async () => {
       try {
         setFx(await loadFxMap());
+        await repo.backfillAlerts(); // arm alerts for pre-existing positions
         const pf = await repo.listPortfolios();
         setPortfolios(pf);
         setSelectedId((cur) => cur ?? pf[0]?.id ?? null);
@@ -102,6 +115,24 @@ export function useAppData(): AppData {
       const res = await refreshMarketData(pid);
       setLastUpdated(res.at);
       if (res.failed.length) setMarketError(`No data for: ${res.failed.join(", ")}`);
+
+      const triggered = await repo.evaluateAlerts();
+      if (triggered.length) {
+        fireAlertNotifications(triggered);
+        setToasts((cur) =>
+          [
+            ...triggered.map((t) => ({
+              id: t.alertId,
+              symbol: t.symbol,
+              type: t.alertType,
+              price: t.price,
+              threshold: t.threshold,
+            })),
+            ...cur,
+          ].slice(0, 6),
+        );
+      }
+
       setFx(await loadFxMap()); // new object → triggers a rows reload with fresh quotes + FX
     } catch (e) {
       setMarketError(String(e));
@@ -128,6 +159,9 @@ export function useAppData(): AppData {
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
   const marketRefresh = useCallback(() => doMarketRefresh(selRef.current), [doMarketRefresh]);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((cur) => cur.filter((t) => t.id !== id));
+  }, []);
 
   return {
     ready,
@@ -144,5 +178,7 @@ export function useAppData(): AppData {
     refreshing,
     lastUpdated,
     marketError,
+    toasts,
+    dismissToast,
   };
 }

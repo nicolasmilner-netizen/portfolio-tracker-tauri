@@ -5,6 +5,7 @@ import { RailYard } from "./components/RailYard";
 import { PositionDetail } from "./components/PositionDetail";
 import { TradeForm } from "./components/TradeForm";
 import { fmtAud, fmtAudSigned, classForPnl } from "./lib/format";
+import { alertLabel } from "./lib/alerts";
 import "./App.css";
 
 function ago(iso: string | null): string {
@@ -212,6 +213,26 @@ function App() {
       )}
       {detailRow && (
         <PositionDetail row={detailRow} onClose={() => setDetailId(null)} onChanged={data.refresh} />
+      )}
+
+      {data.toasts.length > 0 && (
+        <div className="toasts">
+          {data.toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`toast ${t.type === "stop" ? "stop" : "tp"}`}
+              onClick={() => data.dismissToast(t.id)}
+              title="dismiss"
+            >
+              <div className="toast-h">
+                🔔 {t.symbol} · {alertLabel(t.type)} hit
+              </div>
+              <div className="toast-b">
+                price {t.price} crossed {t.threshold}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );

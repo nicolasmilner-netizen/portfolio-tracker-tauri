@@ -154,6 +154,14 @@ export function PositionDetail({
             Save plan
           </button>
         </div>
+        {row.alerts.length > 0 && (
+          <div className="note-dim" style={{ marginTop: 8 }}>
+            alerts ·{" "}
+            {row.alerts
+              .map((a) => `${a.alert_type.toUpperCase()} ${a.status === "triggered" ? "✓ hit" : "armed"}`)
+              .join("  ·  ")}
+          </div>
+        )}
 
         <h3 style={{ marginTop: 20 }}>
           Transactions ({row.transactions.length})

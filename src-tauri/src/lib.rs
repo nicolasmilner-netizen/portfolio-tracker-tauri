@@ -6,15 +6,24 @@ use tauri_plugin_sql::{Migration, MigrationKind};
 pub fn run() {
     // Schema migrations for the local SQLite cache. Add new versions; never edit
     // a shipped migration in place.
-    let migrations = vec![Migration {
-        version: 1,
-        description: "init portfolio schema",
-        sql: include_str!("../migrations/0001_init.sql"),
-        kind: MigrationKind::Up,
-    }];
+    let migrations = vec![
+        Migration {
+            version: 1,
+            description: "init portfolio schema",
+            sql: include_str!("../migrations/0001_init.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 2,
+            description: "unique alert per position+type",
+            sql: include_str!("../migrations/0002_alerts_unique.sql"),
+            kind: MigrationKind::Up,
+        },
+    ];
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:portfolio.db", migrations)

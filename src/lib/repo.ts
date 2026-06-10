@@ -4,6 +4,9 @@
 
 import { execute, select } from "./db";
 import type {
+  Alert,
+  AlertTrigger,
+  AlertType,
   AssetClass,
   Direction,
   Instrument,
@@ -212,6 +215,7 @@ export async function createTradeEntry(input: TradeEntryInput): Promise<string> 
   );
 
   await refreshPositionStatus(positionId, direction);
+  await syncAlertsForPosition(positionId);
   return positionId;
 }
 
@@ -229,6 +233,7 @@ export async function updatePositionPlan(
     `UPDATE positions SET stop_price = ?, tp1_price = ?, tp1_qty_pct = ?, tp2_price = ?, tp2_qty_pct = ?, updated_at = ? WHERE id = ?`,
     [plan.stop ?? null, plan.tp1 ?? null, plan.tp1Pct ?? null, plan.tp2 ?? null, plan.tp2Pct ?? null, nowIso(), positionId],
   );
+  await syncAlertsForPosition(positionId);
 }
 
 export async function addTransaction(input: {
@@ -253,9 +258,11 @@ export async function addTransaction(input: {
     ],
   );
   await refreshPositionStatus(input.positionId, input.direction);
+  await syncAlertsForPosition(input.positionId);
 }
 
 export async function deletePosition(id: string): Promise<void> {
+  await execute("DELETE FROM alerts WHERE position_id = ?", [id]);
   await execute("DELETE FROM transactions WHERE position_id = ?", [id]);
   await execute("DELETE FROM positions WHERE id = ?", [id]);
 }
@@ -280,6 +287,117 @@ async function refreshPositionStatus(positionId: string, direction: Direction): 
 }
 
 // ---------------------------------------------------------------------------
+// Alerts
+// ---------------------------------------------------------------------------
+/** Rebuild a position's armed alerts from its current stop/TP plan (open only). */
+export async function syncAlertsForPosition(positionId: string): Promise<void> {
+  const pos = (await select<Position>("SELECT * FROM positions WHERE id = ?", [positionId]))[0];
+  if (!pos) return;
+  if (pos.status !== "open") {
+    await execute("DELETE FROM alerts WHERE position_id = ?", [positionId]);
+    return;
+  }
+
+  const long = pos.direction === "long";
+  const levels: { type: AlertType; price: number | null; trig: AlertTrigger }[] = [
+    { type: "stop", price: pos.stop_price, trig: long ? "crosses_below" : "crosses_above" },
+    { type: "tp1", price: pos.tp1_price, trig: long ? "crosses_above" : "crosses_below" },
+    { type: "tp2", price: pos.tp2_price, trig: long ? "crosses_above" : "crosses_below" },
+  ];
+  const present = levels.filter((l) => l.price != null);
+
+  for (const l of present) {
+    await execute(
+      `INSERT INTO alerts (id, position_id, alert_type, threshold_price, direction_trigger, status, armed_at)
+       VALUES (?, ?, ?, ?, ?, 'armed', ?)
+       ON CONFLICT(position_id, alert_type) DO UPDATE SET
+         threshold_price = excluded.threshold_price,
+         direction_trigger = excluded.direction_trigger,
+         status = 'armed', armed_at = excluded.armed_at,
+         triggered_at = NULL, triggered_price = NULL, notified_at = NULL`,
+      [uid(), positionId, l.type, l.price, l.trig, nowIso()],
+    );
+  }
+
+  // Drop alerts for levels that are no longer set.
+  const keep = present.map((l) => l.type);
+  if (keep.length) {
+    const ph = keep.map(() => "?").join(",");
+    await execute(`DELETE FROM alerts WHERE position_id = ? AND alert_type NOT IN (${ph})`, [
+      positionId,
+      ...keep,
+    ]);
+  } else {
+    await execute("DELETE FROM alerts WHERE position_id = ?", [positionId]);
+  }
+}
+
+export interface TriggeredAlert {
+  alertId: string;
+  positionId: string;
+  symbol: string;
+  alertType: AlertType;
+  threshold: number;
+  price: number;
+}
+
+/** Check armed alerts against the latest quotes; mark crossings triggered. */
+export async function evaluateAlerts(): Promise<TriggeredAlert[]> {
+  const rows = await select<{
+    id: string;
+    position_id: string;
+    alert_type: AlertType;
+    threshold_price: number;
+    direction_trigger: AlertTrigger;
+    symbol: string;
+    last_price: number | null;
+  }>(
+    `SELECT a.id, a.position_id, a.alert_type, a.threshold_price, a.direction_trigger,
+            i.symbol, q.price AS last_price
+     FROM alerts a
+     JOIN positions p ON p.id = a.position_id
+     JOIN instruments i ON i.id = p.instrument_id
+     LEFT JOIN quotes q ON q.instrument_id = p.instrument_id
+     WHERE a.status = 'armed' AND p.status = 'open'`,
+  );
+
+  const triggered: TriggeredAlert[] = [];
+  const at = nowIso();
+  for (const r of rows) {
+    if (r.last_price == null) continue;
+    const hit =
+      r.direction_trigger === "crosses_above"
+        ? r.last_price >= r.threshold_price
+        : r.last_price <= r.threshold_price;
+    if (!hit) continue;
+    await execute(
+      "UPDATE alerts SET status = 'triggered', triggered_at = ?, triggered_price = ?, notified_at = ? WHERE id = ?",
+      [at, r.last_price, at, r.id],
+    );
+    triggered.push({
+      alertId: r.id,
+      positionId: r.position_id,
+      symbol: r.symbol,
+      alertType: r.alert_type,
+      threshold: r.threshold_price,
+      price: r.last_price,
+    });
+  }
+  return triggered;
+}
+
+/** Create armed alerts for any open position with stop/TP levels but no alerts. */
+export async function backfillAlerts(): Promise<void> {
+  const positions = await select<Position>(
+    `SELECT p.* FROM positions p
+     WHERE p.status = 'open'
+       AND (p.stop_price IS NOT NULL OR p.tp1_price IS NOT NULL OR p.tp2_price IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM alerts a WHERE a.position_id = p.id)`,
+  );
+  for (const p of positions) await syncAlertsForPosition(p.id);
+}
+
+// ---------------------------------------------------------------------------
 // Enriched read model
 // ---------------------------------------------------------------------------
 export interface EnrichedPosition {
@@ -298,6 +416,7 @@ export interface EnrichedPosition {
   dayChangeAud: number | null;
   rail: RailGeometry;
   rr1: number | null;
+  alerts: Alert[];
 }
 
 export async function listEnrichedPositions(
@@ -330,6 +449,17 @@ export async function listEnrichedPositions(
     const arr = txByPosition.get(t.position_id) ?? [];
     arr.push(t);
     txByPosition.set(t.position_id, arr);
+  }
+
+  const allAlerts = await select<Alert>(
+    "SELECT a.* FROM alerts a JOIN positions p ON p.id = a.position_id WHERE p.portfolio_id = ?",
+    [portfolioId],
+  );
+  const alertsByPosition = new Map<string, Alert[]>();
+  for (const a of allAlerts) {
+    const arr = alertsByPosition.get(a.position_id) ?? [];
+    arr.push(a);
+    alertsByPosition.set(a.position_id, arr);
   }
 
   return positions.map((position) => {
@@ -378,6 +508,7 @@ export async function listEnrichedPositions(
         direction: position.direction,
       }),
       rr1: riskReward({ avgEntry: state.avgEntry, stop: position.stop_price, target: position.tp1_price }),
+      alerts: alertsByPosition.get(position.id) ?? [],
     };
   });
 }
