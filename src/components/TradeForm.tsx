@@ -7,6 +7,7 @@ const num = (s: string): number | null => {
   const v = parseFloat(s);
   return s.trim() === "" || !isFinite(v) ? null : v;
 };
+const todayStr = () => new Date().toISOString().slice(0, 10);
 
 export function TradeForm({
   portfolioId,
@@ -24,6 +25,7 @@ export function TradeForm({
   const [qty, setQty] = useState("");
   const [price, setPrice] = useState("");
   const [fee, setFee] = useState("");
+  const [date, setDate] = useState(todayStr());
   const [stop, setStop] = useState("");
   const [tp1, setTp1] = useState("");
   const [tp1Qty, setTp1Qty] = useState("");
@@ -55,6 +57,7 @@ export function TradeForm({
         quantity: q,
         price: p,
         fee: num(fee) ?? 0,
+        executedAt: date ? new Date(`${date}T00:00:00.000Z`).toISOString() : undefined,
         stop: num(stop),
         tp1: num(tp1),
         tp1Pct: num(tp1Qty),
@@ -73,7 +76,7 @@ export function TradeForm({
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <h3>Add trade</h3>
 
-        <div className="grid2">
+        <div className="grid3">
           <div className="field">
             <label>Symbol</label>
             <input
@@ -92,6 +95,10 @@ export function TradeForm({
                 </option>
               ))}
             </select>
+          </div>
+          <div className="field">
+            <label>Trade date</label>
+            <input type="date" value={date} max={todayStr()} onChange={(e) => setDate(e.target.value)} />
           </div>
         </div>
 
