@@ -37,6 +37,8 @@ export interface AppData {
   select: (id: string) => void;
   rows: EnrichedPosition[];
   totals: PortfolioTotals | null;
+  showClosed: boolean;
+  setShowClosed: (v: boolean) => void;
   fx: FxMap;
   refresh: () => void;
   marketRefresh: () => void;
@@ -72,6 +74,7 @@ export function useAppData(): AppData {
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [marketError, setMarketError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [showClosed, setShowClosed] = useState(false);
   const [authReady, setAuthReady] = useState(!supabaseEnabled);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -129,7 +132,7 @@ export function useAppData(): AppData {
         return;
       }
       try {
-        const r = await repo.listEnrichedPositions(selectedId, fx);
+        const r = await repo.listEnrichedPositions(selectedId, fx, { includeClosed: showClosed });
         if (cancelled) return;
         setRows(r);
         setTotals(repo.portfolioTotals(r, fx));
@@ -140,7 +143,7 @@ export function useAppData(): AppData {
     return () => {
       cancelled = true;
     };
-  }, [selectedId, fx, tick, ready]);
+  }, [selectedId, fx, tick, ready, showClosed]);
 
   // Sync on login / clean on logout.
   const pullTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -264,6 +267,8 @@ export function useAppData(): AppData {
     select: setSelectedId,
     rows,
     totals,
+    showClosed,
+    setShowClosed,
     fx,
     refresh,
     marketRefresh,

@@ -162,6 +162,11 @@ body { margin: 0; }
 }
 .rail-row:hover { background: var(--accent-soft); }
 .rail-row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
+.rail-row.closed { opacity: 0.55; }
+.rail-row.closed:hover { opacity: 0.85; }
+.cell-r .v.sub-lbl { font-size: 10px; color: var(--mut-2); text-transform: uppercase; letter-spacing: 0.05em; }
+.show-closed { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 11px; color: var(--mut); white-space: nowrap; }
+.show-closed input { cursor: pointer; margin: 0; }
 
 .sym { font-weight: 700; color: var(--tx); font-size: 13.5px; }
 .sym .mkt { font-size: 9px; color: var(--mut); border: 1px solid var(--bd-2); border-radius: 4px; padding: 1px 4px; margin-left: 6px; vertical-align: middle; }

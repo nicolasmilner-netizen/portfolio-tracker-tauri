@@ -254,9 +254,22 @@ function App() {
                 <div className="b risk">{fmtAud(data.totals?.riskAud ?? 0)}</div>
               </div>
             </div>
-            <div className="note-dim" style={{ padding: "0 4px 10px" }}>
-              {data.refreshing ? "updating prices…" : `prices ${ago(data.lastUpdated)}`}
-              {data.marketError ? <span className="risk"> · {data.marketError}</span> : null}
+            <div
+              className="note-dim"
+              style={{ padding: "0 4px 10px", display: "flex", justifyContent: "space-between", alignItems: "center" }}
+            >
+              <span>
+                {data.refreshing ? "updating prices…" : `prices ${ago(data.lastUpdated)}`}
+                {data.marketError ? <span className="risk"> · {data.marketError}</span> : null}
+              </span>
+              <label className="show-closed">
+                <input
+                  type="checkbox"
+                  checked={data.showClosed}
+                  onChange={(e) => data.setShowClosed(e.target.checked)}
+                />
+                Show closed
+              </label>
             </div>
 
             <RailYard

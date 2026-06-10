@@ -28,6 +28,7 @@ export function Rail({
   const stop = position.stop_price;
   const final = position.tp2_price ?? position.tp1_price; // rail's far end (TP2 if set)
   const avg = state.avgEntry;
+  const closed = position.status === "closed";
 
   // Normalize any price onto the stop(0)→final(1) rail.
   const normPos = (price: number | null | undefined): number | null =>
@@ -63,7 +64,7 @@ export function Rail({
       : null;
 
   return (
-    <div className={`rail-row${selected ? " sel" : ""}`} onClick={onSelect}>
+    <div className={`rail-row${selected ? " sel" : ""}${closed ? " closed" : ""}`} onClick={onSelect}>
       <div className="sym">
         {instrument.symbol}
         {position.direction === "short" && <span className="mkt">SHORT</span>}
@@ -105,7 +106,9 @@ export function Rail({
             )}
             {row.lastPriceSource === "last-fill" ? " · last fill" : ""}
           </span>
-          {rail.stopHit ? (
+          {closed ? (
+            <span className="note-dim">closed{position.closed_at ? ` · ${position.closed_at.slice(0, 10)}` : ""}</span>
+          ) : rail.stopHit ? (
             <span className="warn">⚠ at stop</span>
           ) : plan.allHit ? (
             <span className="up">targets hit ✓</span>
@@ -130,8 +133,17 @@ export function Rail({
       </div>
 
       <div className="cell-r">
-        <div className="v">{fmtAud(row.valueAud)}</div>
-        <div className={`s ${pnlCls}`}>{fmtAudSigned(row.unrealizedAud)}</div>
+        {closed ? (
+          <>
+            <div className="v sub-lbl">realized</div>
+            <div className={`s ${classForPnl(row.realizedAud)}`}>{fmtAudSigned(row.realizedAud)}</div>
+          </>
+        ) : (
+          <>
+            <div className="v">{fmtAud(row.valueAud)}</div>
+            <div className={`s ${pnlCls}`}>{fmtAudSigned(row.unrealizedAud)}</div>
+          </>
+        )}
       </div>
     </div>
   );

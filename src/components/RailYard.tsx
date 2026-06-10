@@ -15,9 +15,10 @@ export function RailYard({
   onAdd: () => void;
 }) {
   const f = filter.trim().toUpperCase();
-  const shown = f
-    ? rows.filter((r) => r.instrument.symbol.toUpperCase().includes(f))
-    : rows;
+  const shown = (f ? rows.filter((r) => r.instrument.symbol.toUpperCase().includes(f)) : rows)
+    .slice()
+    // open positions first, then closed
+    .sort((a, b) => (a.position.status === b.position.status ? 0 : a.position.status === "open" ? -1 : 1));
 
   if (rows.length === 0) {
     return (

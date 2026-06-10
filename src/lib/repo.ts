@@ -712,6 +712,7 @@ export interface EnrichedPosition {
   valueAud: number | null;
   unrealizedNative: number | null;
   unrealizedAud: number | null;
+  realizedAud: number | null;
   dayChangePct: number | null;
   dayChangeNative: number | null;
   dayChangeAud: number | null;
@@ -813,6 +814,7 @@ export async function listEnrichedPositions(
       valueAud: toAud(valueNative, ccy, fx),
       unrealizedNative,
       unrealizedAud: toAud(unrealizedNative, ccy, fx),
+      realizedAud: toAud(state.realizedPnl, ccy, fx),
       dayChangePct: quote ? quote.change_pct : null,
       dayChangeNative,
       dayChangeAud: toAud(dayChangeNative, ccy, fx),
