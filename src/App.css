@@ -312,9 +312,11 @@ body { margin: 0; }
   text-align: center;
   padding: 0 16px;
 }
-.txline { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; font-size: 12px; padding: 5px 0; border-bottom: 1px solid var(--bd); }
+.txline { display: grid; grid-template-columns: 44px 1fr auto auto; gap: 8px; align-items: center; font-size: 12px; padding: 5px 0; border-bottom: 1px solid var(--bd); }
 .txline .side-buy { color: var(--up); }
 .txline .side-sell { color: var(--dn); }
+.tx-date { background: var(--input-bg); border: 1px solid var(--bd); border-radius: 6px; padding: 2px 6px; color: var(--mut); font: inherit; font-size: 11px; }
+.tx-date:hover { border-color: var(--accent); color: var(--tx); }
 
 .banner-warn {
   background: rgba(180, 83, 9, 0.1);
@@ -459,6 +461,15 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var
 .pill.on { background: var(--panel); color: var(--tx); border-color: var(--accent); font-weight: 600; }
 .pill .dot { width: 8px; height: 8px; border-radius: 50%; opacity: 0.3; }
 .pill.on .dot { opacity: 1; }
+
+.period-tabs { display: inline-flex; gap: 2px; background: var(--panel-2); border-radius: 8px; padding: 2px; }
+.period-tabs .ptab {
+  background: transparent; border: none; border-radius: 6px; color: var(--mut);
+  font: inherit; font-size: 11px; padding: 3px 10px; cursor: pointer;
+  text-transform: none; letter-spacing: 0;
+}
+.period-tabs .ptab:hover { color: var(--tx); }
+.period-tabs .ptab.on { background: var(--panel); color: var(--accent); font-weight: 700; }
 
 .bench-bars { margin-top: 14px; display: flex; flex-direction: column; gap: 7px; }
 .bench-bar { display: grid; grid-template-columns: 84px 1fr 60px; gap: 10px; align-items: center; font-size: 12px; }

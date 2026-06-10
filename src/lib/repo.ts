@@ -544,6 +544,20 @@ export async function deletePosition(id: string): Promise<void> {
   await cloudDelete("positions", "id", [id]); // cascades transactions in cloud
 }
 
+/** Correct a fill's trade date and re-derive the position (ordering / open-close). */
+export async function updateTransactionDate(
+  id: string,
+  positionId: string,
+  direction: Direction,
+  executedAt: string,
+): Promise<void> {
+  await execute("UPDATE transactions SET executed_at = ? WHERE id = ?", [executedAt, id]);
+  await refreshPositionStatus(positionId, direction);
+  await syncAlertsForPosition(positionId);
+  await pushPositionRow(positionId);
+  await pushTransactionsForPosition(positionId);
+}
+
 export async function deleteTransaction(id: string, positionId: string, direction: Direction): Promise<void> {
   await execute("DELETE FROM transactions WHERE id = ?", [id]);
   await clearPending("transactions", id);

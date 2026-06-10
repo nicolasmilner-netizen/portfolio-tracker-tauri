@@ -3,6 +3,7 @@ import * as repo from "../lib/repo";
 import { PriceChart } from "./PriceChart";
 import { ConfirmSaleDialog } from "./ConfirmSaleDialog";
 import type { EnrichedPosition } from "../lib/repo";
+import type { Transaction } from "../lib/types";
 import {
   fmtAud,
   fmtAudSigned,
@@ -65,6 +66,19 @@ export function PositionDetail({
   async function removeTx(id: string) {
     setBusy(true);
     await repo.deleteTransaction(id, position.id, position.direction);
+    setBusy(false);
+    onChanged();
+  }
+
+  async function editTxDate(t: Transaction, dateStr: string) {
+    if (!dateStr || dateStr === t.executed_at.slice(0, 10)) return;
+    setBusy(true);
+    await repo.updateTransactionDate(
+      t.id,
+      position.id,
+      position.direction,
+      new Date(`${dateStr}T00:00:00.000Z`).toISOString(),
+    );
     setBusy(false);
     onChanged();
   }
@@ -217,15 +231,22 @@ export function PositionDetail({
         {row.transactions.map((t) => (
           <div className="txline" key={t.id}>
             <span className={t.side === "buy" ? "side-buy" : "side-sell"}>{t.side.toUpperCase()}</span>
-            <span>
-              {fmtQty(t.quantity)} @ {fmtPrice(t.price, ccy)}
-              <span className="note-dim"> · {new Date(t.executed_at).toLocaleDateString()}</span>
-            </span>
+            <span>{fmtQty(t.quantity)} @ {fmtPrice(t.price, ccy)}</span>
+            <input
+              type="date"
+              className="tx-date"
+              value={t.executed_at.slice(0, 10)}
+              max={new Date().toISOString().slice(0, 10)}
+              disabled={busy}
+              onChange={(e) => editTxDate(t, e.target.value)}
+              title="Edit trade date"
+            />
             <button className="btn ghost danger" onClick={() => removeTx(t.id)} disabled={busy}>
               ✕
             </button>
           </div>
         ))}
+        <div className="note-dim" style={{ marginTop: 4 }}>Tip: edit a trade date to fix the performance history.</div>
 
         <div className="row-actions" style={{ marginTop: 20 }}>
           <button className="btn ghost danger" onClick={removePosition} disabled={busy}>

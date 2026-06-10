@@ -16,6 +16,20 @@ const YOU_COLOR = "#ea580c";
 const pct = (n: number | null | undefined) =>
   n == null ? "—" : `${n >= 0 ? "+" : ""}${n.toFixed(1)}%`;
 
+const PERIODS = ["1M", "3M", "6M", "1Y", "ALL"] as const;
+type Period = (typeof PERIODS)[number];
+
+/** Window start for a period, clamped to the first trade (you can't compare your
+ *  portfolio over a span you didn't hold it). */
+function windowStartFor(period: Period, firstTradeDate: string | null): string | null {
+  if (period === "ALL" || !firstTradeDate) return firstTradeDate;
+  const months = period === "1M" ? 1 : period === "3M" ? 3 : period === "6M" ? 6 : 12;
+  const d = new Date();
+  d.setUTCMonth(d.getUTCMonth() - months);
+  const ago = d.toISOString().slice(0, 10);
+  return ago > firstTradeDate ? ago : firstTradeDate;
+}
+
 export function StatsView({
   portfolioId,
   portfolioName,
@@ -28,6 +42,7 @@ export function StatsView({
   const [data, setData] = useState<{ stats: PortfolioStats; perf: PerfInputs } | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Set<string>>(new Set(["asx", "nasdaq", "gold"]));
+  const [period, setPeriod] = useState<Period>("ALL");
   const [portfolioSeries, setPortfolioSeries] = useState<PerfPoint[] | null>(null);
   const [benchSeries, setBenchSeries] = useState<Record<string, PerfPoint[]>>({});
   const [perfLoading, setPerfLoading] = useState(true);
@@ -133,23 +148,30 @@ export function StatsView({
     );
   }
 
+  // Clip both the portfolio and benchmarks to the chosen window (rebased to its
+  // start), so everything stays apples-to-apples for the selected period.
+  const windowStart = windowStartFor(period, data.perf.firstTradeDate);
+  const pSeries = portfolioSeries ? clipFrom(portfolioSeries, windowStart) : null;
+  const bSeries: Record<string, PerfPoint[]> = {};
+  for (const key of selected) bSeries[key] = clipFrom(benchSeries[key] ?? [], windowStart);
+
   const chartSeries: PerfSeries[] = [
-    ...(portfolioSeries && portfolioSeries.length
-      ? [{ key: "you", label: "You", color: YOU_COLOR, width: 3, points: portfolioSeries }]
+    ...(pSeries && pSeries.length
+      ? [{ key: "you", label: "You", color: YOU_COLOR, width: 3, points: pSeries }]
       : []),
     ...[...selected].map((key) => {
       const b = BENCHMARKS.find((x) => x.key === key)!;
-      return { key, label: b.label, color: b.color, width: 2, points: benchSeries[key] ?? [] };
+      return { key, label: b.label, color: b.color, width: 2, points: bSeries[key] ?? [] };
     }),
   ];
 
   const bars = [
-    ...(portfolioSeries && portfolioSeries.length
-      ? [{ key: "you", label: "You", color: YOU_COLOR, ret: totalReturnPct(portfolioSeries) }]
+    ...(pSeries && pSeries.length
+      ? [{ key: "you", label: "You", color: YOU_COLOR, ret: totalReturnPct(pSeries) }]
       : []),
     ...[...selected].map((key) => {
       const b = BENCHMARKS.find((x) => x.key === key)!;
-      return { key, label: b.label, color: b.color, ret: totalReturnPct(benchSeries[key] ?? []) };
+      return { key, label: b.label, color: b.color, ret: totalReturnPct(bSeries[key] ?? []) };
     }),
   ]
     .filter((x) => x.ret != null)
@@ -185,11 +207,18 @@ export function StatsView({
 
       {/* Performance vs benchmarks */}
       <div className="stat-section">
-        <div className="stat-h">
-          Performance vs benchmarks
-          {data.perf.firstTradeDate && (
-            <span className="note-dim"> · since {data.perf.firstTradeDate} · time-weighted, rebased to 100</span>
-          )}
+        <div className="stat-h" style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10 }}>
+          <span>
+            Performance vs benchmarks
+            {windowStart && <span className="note-dim"> · since {windowStart} · time-weighted, rebased to 100</span>}
+          </span>
+          <span className="period-tabs">
+            {PERIODS.map((p) => (
+              <button key={p} className={`ptab${period === p ? " on" : ""}`} onClick={() => setPeriod(p)}>
+                {p === "ALL" ? "All" : p}
+              </button>
+            ))}
+          </span>
         </div>
         <div className="bench-toggles">
           {BENCHMARKS.map((b) => (
