@@ -1,0 +1,392 @@
+// Data access + derived-state assembly. SQLite via tauri-plugin-sql (positional
+// `?` placeholders). Transactions are the source of truth; position state is
+// derived through src/lib/portfolio/compute.
+
+import { execute, select } from "./db";
+import type {
+  AssetClass,
+  Direction,
+  Instrument,
+  Portfolio,
+  Position,
+  Transaction,
+  TxSide,
+} from "./types";
+import {
+  computePositionState,
+  railGeometry,
+  riskPerUnit,
+  riskReward,
+  unrealizedPnl,
+  type PositionState,
+  type RailGeometry,
+} from "./portfolio/compute";
+import { toAud, type FxMap } from "./fx";
+
+const uid = () => crypto.randomUUID();
+const nowIso = () => new Date().toISOString();
+
+// ---------------------------------------------------------------------------
+// Markets
+// ---------------------------------------------------------------------------
+export type Market = "US" | "ASX" | "HK" | "CRYPTO";
+export const MARKET_LIST: Market[] = ["US", "ASX", "HK", "CRYPTO"];
+
+interface MarketSpec {
+  mic: string;
+  currency: string;
+  asset: AssetClass;
+  yahoo: (symbol: string) => string;
+  label: string;
+}
+const MARKETS: Record<Market, MarketSpec> = {
+  US: { mic: "US", currency: "USD", asset: "equity", yahoo: (s) => s, label: "US" },
+  ASX: { mic: "XASX", currency: "AUD", asset: "equity", yahoo: (s) => `${s}.AX`, label: "ASX" },
+  HK: { mic: "XHKG", currency: "HKD", asset: "equity", yahoo: (s) => `${s}.HK`, label: "HK" },
+  CRYPTO: { mic: "CRYPTO", currency: "USD", asset: "crypto", yahoo: (s) => `${s}-USD`, label: "CRYPTO" },
+};
+export function marketLabel(m: Market): string {
+  return MARKETS[m].label;
+}
+
+// ---------------------------------------------------------------------------
+// Portfolios
+// ---------------------------------------------------------------------------
+export async function listPortfolios(): Promise<Portfolio[]> {
+  return select<Portfolio>(
+    "SELECT * FROM portfolios WHERE is_archived = 0 ORDER BY sort_order, created_at",
+  );
+}
+
+export async function createPortfolio(name: string): Promise<Portfolio> {
+  const id = uid();
+  const ts = nowIso();
+  const order =
+    (await select<{ n: number }>("SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM portfolios"))[0]
+      ?.n ?? 0;
+  await execute(
+    "INSERT INTO portfolios (id, name, reporting_currency_code, sort_order, created_at, updated_at) VALUES (?, ?, 'AUD', ?, ?, ?)",
+    [id, name.trim(), order, ts, ts],
+  );
+  return {
+    id,
+    user_id: null,
+    name: name.trim(),
+    reporting_currency_code: "AUD",
+    is_archived: 0,
+    sort_order: order,
+    created_at: ts,
+    updated_at: ts,
+  };
+}
+
+export async function renamePortfolio(id: string, name: string): Promise<void> {
+  await execute("UPDATE portfolios SET name = ?, updated_at = ? WHERE id = ?", [
+    name.trim(),
+    nowIso(),
+    id,
+  ]);
+}
+
+/** Delete a portfolio and everything under it. */
+export async function deletePortfolio(id: string): Promise<void> {
+  await execute("DELETE FROM transactions WHERE portfolio_id = ?", [id]);
+  await execute("DELETE FROM positions WHERE portfolio_id = ?", [id]);
+  await execute("DELETE FROM portfolios WHERE id = ?", [id]);
+}
+
+// ---------------------------------------------------------------------------
+// Instruments
+// ---------------------------------------------------------------------------
+export async function findOrCreateInstrument(input: {
+  symbol: string;
+  market: Market;
+  name?: string | null;
+}): Promise<Instrument> {
+  const symbol = input.symbol.trim().toUpperCase();
+  const spec = MARKETS[input.market];
+  const id = `${input.market.toLowerCase()}:${symbol}`;
+  const existing = await select<Instrument>("SELECT * FROM instruments WHERE id = ?", [id]);
+  if (existing[0]) return existing[0];
+
+  const created_at = nowIso();
+  await execute(
+    `INSERT INTO instruments (id, symbol, name, asset_class, exchange_mic, native_currency_code, yahoo_symbol, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, symbol, input.name ?? symbol, spec.asset, spec.mic, spec.currency, spec.yahoo(symbol), created_at],
+  );
+  return {
+    id,
+    symbol,
+    name: input.name ?? symbol,
+    asset_class: spec.asset,
+    exchange_mic: spec.mic,
+    native_currency_code: spec.currency,
+    yahoo_symbol: spec.yahoo(symbol),
+    coingecko_id: null,
+    lot_size: null,
+    created_at,
+  };
+}
+
+/** Manual price (M2). M3 replaces this with live quotes. */
+export async function setManualQuote(instrumentId: string, price: number): Promise<void> {
+  await execute(
+    `INSERT INTO quotes (instrument_id, price, change_pct, as_of, source)
+     VALUES (?, ?, 0, ?, 'manual')
+     ON CONFLICT(instrument_id) DO UPDATE SET price = excluded.price, as_of = excluded.as_of, source = 'manual'`,
+    [instrumentId, price, nowIso()],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Positions + transactions
+// ---------------------------------------------------------------------------
+export interface TradeEntryInput {
+  portfolioId: string;
+  symbol: string;
+  market: Market;
+  name?: string | null;
+  direction?: Direction;
+  side?: TxSide;
+  quantity: number;
+  price: number;
+  fee?: number;
+  executedAt?: string;
+  stop?: number | null;
+  tp1?: number | null;
+  tp1Pct?: number | null;
+  tp2?: number | null;
+  tp2Pct?: number | null;
+  note?: string | null;
+}
+
+/**
+ * Record a manual trade: resolve/create the instrument, reuse the open position
+ * for (portfolio, instrument, direction) or open a new one, insert the fill, and
+ * refresh derived status.
+ */
+export async function createTradeEntry(input: TradeEntryInput): Promise<string> {
+  const direction: Direction = input.direction ?? "long";
+  const side: TxSide = input.side ?? (direction === "long" ? "buy" : "sell");
+  const instrument = await findOrCreateInstrument({
+    symbol: input.symbol,
+    market: input.market,
+    name: input.name,
+  });
+  const executedAt = input.executedAt ?? nowIso();
+
+  const open = await select<Position>(
+    "SELECT * FROM positions WHERE portfolio_id = ? AND instrument_id = ? AND direction = ? AND status = 'open' LIMIT 1",
+    [input.portfolioId, instrument.id, direction],
+  );
+
+  let positionId: string;
+  if (open[0]) {
+    positionId = open[0].id;
+    if (hasPlan(input)) await updatePositionPlan(positionId, input);
+  } else {
+    positionId = uid();
+    const ts = nowIso();
+    await execute(
+      `INSERT INTO positions
+        (id, portfolio_id, instrument_id, direction, status, cost_method,
+         stop_price, tp1_price, tp1_qty_pct, tp2_price, tp2_qty_pct, opened_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'open', 'average', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        positionId, input.portfolioId, instrument.id, direction,
+        input.stop ?? null, input.tp1 ?? null, input.tp1Pct ?? null,
+        input.tp2 ?? null, input.tp2Pct ?? null, executedAt, ts, ts,
+      ],
+    );
+  }
+
+  await execute(
+    `INSERT INTO transactions
+      (id, position_id, portfolio_id, side, quantity, price, fee, trade_currency_code, executed_at, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      uid(), positionId, input.portfolioId, side, input.quantity, input.price,
+      input.fee ?? 0, instrument.native_currency_code, executedAt, input.note ?? null, nowIso(),
+    ],
+  );
+
+  await refreshPositionStatus(positionId, direction);
+  return positionId;
+}
+
+function hasPlan(i: Partial<TradeEntryInput>): boolean {
+  return (
+    i.stop != null || i.tp1 != null || i.tp1Pct != null || i.tp2 != null || i.tp2Pct != null
+  );
+}
+
+export async function updatePositionPlan(
+  positionId: string,
+  plan: { stop?: number | null; tp1?: number | null; tp1Pct?: number | null; tp2?: number | null; tp2Pct?: number | null },
+): Promise<void> {
+  await execute(
+    `UPDATE positions SET stop_price = ?, tp1_price = ?, tp1_qty_pct = ?, tp2_price = ?, tp2_qty_pct = ?, updated_at = ? WHERE id = ?`,
+    [plan.stop ?? null, plan.tp1 ?? null, plan.tp1Pct ?? null, plan.tp2 ?? null, plan.tp2Pct ?? null, nowIso(), positionId],
+  );
+}
+
+export async function addTransaction(input: {
+  positionId: string;
+  portfolioId: string;
+  direction: Direction;
+  side: TxSide;
+  quantity: number;
+  price: number;
+  fee?: number;
+  tradeCurrency: string;
+  executedAt?: string;
+  note?: string | null;
+}): Promise<void> {
+  await execute(
+    `INSERT INTO transactions
+      (id, position_id, portfolio_id, side, quantity, price, fee, trade_currency_code, executed_at, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      uid(), input.positionId, input.portfolioId, input.side, input.quantity, input.price,
+      input.fee ?? 0, input.tradeCurrency, input.executedAt ?? nowIso(), input.note ?? null, nowIso(),
+    ],
+  );
+  await refreshPositionStatus(input.positionId, input.direction);
+}
+
+export async function deletePosition(id: string): Promise<void> {
+  await execute("DELETE FROM transactions WHERE position_id = ?", [id]);
+  await execute("DELETE FROM positions WHERE id = ?", [id]);
+}
+
+export async function deleteTransaction(id: string, positionId: string, direction: Direction): Promise<void> {
+  await execute("DELETE FROM transactions WHERE id = ?", [id]);
+  await refreshPositionStatus(positionId, direction);
+}
+
+/** Recompute and persist a position's open/closed status from its ledger. */
+async function refreshPositionStatus(positionId: string, direction: Direction): Promise<void> {
+  const txs = await select<Transaction>(
+    "SELECT * FROM transactions WHERE position_id = ? ORDER BY executed_at",
+    [positionId],
+  );
+  const state = computePositionState(txs, direction);
+  const openedAt = txs.length ? txs[0].executed_at : null;
+  await execute(
+    "UPDATE positions SET status = ?, closed_at = ?, opened_at = COALESCE(opened_at, ?), updated_at = ? WHERE id = ?",
+    [state.status, state.closedAt, openedAt, nowIso(), positionId],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Enriched read model
+// ---------------------------------------------------------------------------
+export interface EnrichedPosition {
+  position: Position;
+  instrument: Instrument;
+  transactions: Transaction[];
+  state: PositionState;
+  lastPrice: number | null;
+  lastPriceSource: "quote" | "last-fill" | null;
+  valueNative: number | null;
+  valueAud: number | null;
+  unrealizedNative: number | null;
+  unrealizedAud: number | null;
+  rail: RailGeometry;
+  rr1: number | null;
+}
+
+export async function listEnrichedPositions(
+  portfolioId: string,
+  fx: FxMap,
+  opts: { includeClosed?: boolean } = {},
+): Promise<EnrichedPosition[]> {
+  const statusClause = opts.includeClosed ? "" : "AND p.status = 'open'";
+  const positions = await select<Position>(
+    `SELECT p.* FROM positions p WHERE p.portfolio_id = ? ${statusClause} ORDER BY p.created_at`,
+    [portfolioId],
+  );
+  if (positions.length === 0) return [];
+
+  const instruments = await select<Instrument>("SELECT * FROM instruments");
+  const byInstrument = new Map(instruments.map((i) => [i.id, i]));
+  const quotes = await select<{ instrument_id: string; price: number }>(
+    "SELECT instrument_id, price FROM quotes",
+  );
+  const quoteMap = new Map(quotes.map((q) => [q.instrument_id, q.price]));
+  const allTx = await select<Transaction>(
+    "SELECT * FROM transactions WHERE portfolio_id = ? ORDER BY executed_at",
+    [portfolioId],
+  );
+  const txByPosition = new Map<string, Transaction[]>();
+  for (const t of allTx) {
+    const arr = txByPosition.get(t.position_id) ?? [];
+    arr.push(t);
+    txByPosition.set(t.position_id, arr);
+  }
+
+  return positions.map((position) => {
+    const instrument = byInstrument.get(position.instrument_id)!;
+    const transactions = txByPosition.get(position.id) ?? [];
+    const state = computePositionState(transactions, position.direction);
+
+    let lastPrice: number | null = quoteMap.get(position.instrument_id) ?? null;
+    let lastPriceSource: "quote" | "last-fill" | null = lastPrice != null ? "quote" : null;
+    if (lastPrice == null && transactions.length) {
+      lastPrice = transactions[transactions.length - 1].price;
+      lastPriceSource = "last-fill";
+    }
+
+    const unrealizedNative = unrealizedPnl(state, lastPrice, position.direction);
+    const valueNative = lastPrice != null ? state.currentQty * lastPrice : null;
+    const ccy = instrument.native_currency_code;
+
+    return {
+      position,
+      instrument,
+      transactions,
+      state,
+      lastPrice,
+      lastPriceSource,
+      valueNative,
+      valueAud: toAud(valueNative, ccy, fx),
+      unrealizedNative,
+      unrealizedAud: toAud(unrealizedNative, ccy, fx),
+      rail: railGeometry({
+        last: lastPrice,
+        stop: position.stop_price,
+        target: position.tp1_price,
+        reference: state.avgEntry,
+        direction: position.direction,
+      }),
+      rr1: riskReward({ avgEntry: state.avgEntry, stop: position.stop_price, target: position.tp1_price }),
+    };
+  });
+}
+
+export interface PortfolioTotals {
+  totalAud: number;
+  unrealizedAud: number;
+  costAud: number;
+  riskAud: number;
+  count: number;
+}
+
+export function portfolioTotals(rows: EnrichedPosition[], fx: FxMap): PortfolioTotals {
+  let totalAud = 0;
+  let unrealizedAud = 0;
+  let costAud = 0;
+  let riskAud = 0;
+  for (const r of rows) {
+    const ccy = r.instrument.native_currency_code;
+    totalAud += r.valueAud ?? 0;
+    unrealizedAud += r.unrealizedAud ?? 0;
+    costAud += toAud(r.state.costBasis, ccy, fx) ?? 0;
+    const rpu = riskPerUnit(r.state.avgEntry, r.position.stop_price);
+    if (rpu != null && !r.rail.stopHit) {
+      riskAud += toAud(rpu * r.state.currentQty, ccy, fx) ?? 0;
+    }
+  }
+  return { totalAud, unrealizedAud, costAud, riskAud, count: rows.length };
+}
