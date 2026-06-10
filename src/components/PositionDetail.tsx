@@ -1,0 +1,175 @@
+import { useState, type ReactNode } from "react";
+import * as repo from "../lib/repo";
+import type { EnrichedPosition } from "../lib/repo";
+import {
+  fmtAud,
+  fmtAudSigned,
+  fmtPrice,
+  fmtQty,
+  fmtNum,
+  classForPnl,
+} from "../lib/format";
+
+const num = (s: string): number | null => {
+  const v = parseFloat(s);
+  return s.trim() === "" || !isFinite(v) ? null : v;
+};
+const str = (n: number | null | undefined) => (n == null ? "" : String(n));
+
+export function PositionDetail({
+  row,
+  onClose,
+  onChanged,
+}: {
+  row: EnrichedPosition;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const { position, instrument, state } = row;
+  const ccy = instrument.native_currency_code;
+
+  const [stop, setStop] = useState(str(position.stop_price));
+  const [tp1, setTp1] = useState(str(position.tp1_price));
+  const [tp2, setTp2] = useState(str(position.tp2_price));
+  const [lastPx, setLastPx] = useState(str(row.lastPrice));
+  const [busy, setBusy] = useState(false);
+  const [confirmDel, setConfirmDel] = useState(false);
+
+  async function savePlan() {
+    setBusy(true);
+    await repo.updatePositionPlan(position.id, {
+      stop: num(stop),
+      tp1: num(tp1),
+      tp1Pct: position.tp1_qty_pct,
+      tp2: num(tp2),
+      tp2Pct: position.tp2_qty_pct,
+    });
+    setBusy(false);
+    onChanged();
+  }
+
+  async function saveLastPrice() {
+    const p = num(lastPx);
+    if (p == null) return;
+    setBusy(true);
+    await repo.setManualQuote(instrument.id, p);
+    setBusy(false);
+    onChanged();
+  }
+
+  async function removeTx(id: string) {
+    setBusy(true);
+    await repo.deleteTransaction(id, position.id, position.direction);
+    setBusy(false);
+    onChanged();
+  }
+
+  async function removePosition() {
+    if (!confirmDel) {
+      setConfirmDel(true);
+      return;
+    }
+    setBusy(true);
+    await repo.deletePosition(position.id);
+    onChanged();
+    onClose();
+  }
+
+  const stat = (k: string, v: ReactNode, cls = "") => (
+    <div className="detail-stat">
+      <span className="k">{k}</span>
+      <span className={cls}>{v}</span>
+    </div>
+  );
+
+  return (
+    <div className="scrim" onClick={onClose}>
+      <div className="drawer" onClick={(e) => e.stopPropagation()}>
+        <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+          <h3 style={{ margin: 0 }}>
+            {instrument.symbol}{" "}
+            <span className="note-dim">
+              {instrument.name} · {position.direction} · {ccy}
+            </span>
+          </h3>
+          <button className="btn ghost" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+
+        <div className="chart-ph">candlestick chart with entry / stop / TP lines — coming in M4</div>
+
+        {state.status === "closed" && <div className="banner-warn">Position is closed (quantity 0).</div>}
+
+        {stat("Quantity", fmtQty(state.currentQty))}
+        {stat("Avg entry", `${fmtPrice(state.avgEntry, ccy)} ${ccy}`)}
+        {stat("Last price", row.lastPrice != null ? `${fmtPrice(row.lastPrice, ccy)} ${ccy}` : "—")}
+        {stat("Market value", fmtAud(row.valueAud))}
+        {stat("Unrealized", fmtAudSigned(row.unrealizedAud), classForPnl(row.unrealizedAud))}
+        {stat("Realized", fmtNum(state.realizedPnl, 2) + ` ${ccy}`, classForPnl(state.realizedPnl))}
+        {stat("R:R to TP1", row.rr1 != null ? fmtNum(row.rr1, 2) : "—")}
+
+        <h3 style={{ marginTop: 20 }}>Set last price (manual)</h3>
+        <div className="row" style={{ gap: 8 }}>
+          <input
+            className="field"
+            style={{ flex: 1, padding: "8px 10px" }}
+            value={lastPx}
+            onChange={(e) => setLastPx(e.target.value)}
+            placeholder={`price in ${ccy}`}
+            inputMode="decimal"
+          />
+          <button className="btn" onClick={saveLastPrice} disabled={busy}>
+            Set
+          </button>
+        </div>
+        <p className="note-dim" style={{ marginTop: 6 }}>
+          Live prices arrive in M3 — until then, set a price to position the rail.
+        </p>
+
+        <h3 style={{ marginTop: 20 }}>Stop / targets ({ccy})</h3>
+        <div className="grid3">
+          <div className="field">
+            <label>Stop</label>
+            <input value={stop} onChange={(e) => setStop(e.target.value)} inputMode="decimal" />
+          </div>
+          <div className="field">
+            <label>TP1</label>
+            <input value={tp1} onChange={(e) => setTp1(e.target.value)} inputMode="decimal" />
+          </div>
+          <div className="field">
+            <label>TP2</label>
+            <input value={tp2} onChange={(e) => setTp2(e.target.value)} inputMode="decimal" />
+          </div>
+        </div>
+        <div className="row-actions" style={{ marginTop: 4 }}>
+          <button className="btn primary" onClick={savePlan} disabled={busy}>
+            Save plan
+          </button>
+        </div>
+
+        <h3 style={{ marginTop: 20 }}>
+          Transactions ({row.transactions.length})
+        </h3>
+        {row.transactions.map((t) => (
+          <div className="txline" key={t.id}>
+            <span className={t.side === "buy" ? "side-buy" : "side-sell"}>{t.side.toUpperCase()}</span>
+            <span>
+              {fmtQty(t.quantity)} @ {fmtPrice(t.price, ccy)}
+              <span className="note-dim"> · {new Date(t.executed_at).toLocaleDateString()}</span>
+            </span>
+            <button className="btn ghost danger" onClick={() => removeTx(t.id)} disabled={busy}>
+              ✕
+            </button>
+          </div>
+        ))}
+
+        <div className="row-actions" style={{ marginTop: 20 }}>
+          <button className="btn ghost danger" onClick={removePosition} disabled={busy}>
+            {confirmDel ? "Click again to confirm" : "Delete position"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

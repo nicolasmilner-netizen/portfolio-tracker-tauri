@@ -40,7 +40,7 @@ Built in ordered, independently-runnable milestones (see the implementation plan
 
 - [x] **M0** — Scaffold (Tauri v2 + React/TS); both halves compile
 - [x] **M1** — Data model: SQLite schema + migrations (tauri-plugin-sql), seeded currencies, DB layer + verification screen
-- [ ] **M2** — Manual CRUD (portfolios / positions / transactions) + derived P&L
+- [x] **M2** — Manual CRUD (portfolios / positions / transactions) + derived P&L; "Railyard" UI (stop→target rails + command console), Warm Paper theme
 - [ ] **M3** — Prices, FX, AUD P&L (Yahoo provider + Frankfurter)
 - [ ] **M4** — Charts (Lightweight Charts + entry/stop/TP lines)
 - [ ] **M5** — Alerts (Rust evaluator + native + in-app notifications)

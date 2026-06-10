@@ -1,203 +1,195 @@
-import { useEffect, useState } from "react";
-import { getDb, execute, select, inTauri } from "./lib/db";
-import type { Currency } from "./lib/types";
+import { useState } from "react";
+import { useAppData } from "./lib/hooks";
+import * as repo from "./lib/repo";
+import { RailYard } from "./components/RailYard";
+import { PositionDetail } from "./components/PositionDetail";
+import { TradeForm } from "./components/TradeForm";
+import { fmtAud, fmtAudSigned, classForPnl } from "./lib/format";
 import "./App.css";
 
-interface DbInfo {
-  schemaVersion: string;
-  tables: string[];
-  currencies: Currency[];
-}
-
-type SelfTest = { ok: boolean; lines: string[] } | null;
-
 function App() {
-  const [status, setStatus] = useState<"loading" | "ready" | "error" | "no-tauri">("loading");
-  const [error, setError] = useState<string>("");
-  const [info, setInfo] = useState<DbInfo | null>(null);
-  const [test, setTest] = useState<SelfTest>(null);
-  const [testing, setTesting] = useState(false);
+  const data = useAppData();
+  const [filter, setFilter] = useState("");
+  const [showForm, setShowForm] = useState(false);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [newPf, setNewPf] = useState<string | null>(null); // null = closed; "" = empty input
 
-  useEffect(() => {
-    if (!inTauri()) {
-      setStatus("no-tauri");
+  const selectedPf = data.portfolios.find((p) => p.id === data.selectedId) ?? null;
+  const detailRow = data.rows.find((r) => r.position.id === detailId) ?? null;
+
+  async function runCommand(text: string) {
+    const t = text.trim();
+    if (!t) return;
+    const lower = t.toLowerCase();
+    if (lower === "add" || lower === "/add") {
+      setShowForm(true);
+      setFilter("");
       return;
     }
-    (async () => {
-      try {
-        await getDb();
-        const meta = await select<{ value: string }>(
-          "SELECT value FROM app_meta WHERE key = 'schema_version'",
-        );
-        const tables = await select<{ name: string }>(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_sqlx%' ORDER BY name",
-        );
-        const currencies = await select<Currency>(
-          "SELECT * FROM currencies ORDER BY is_crypto, code",
-        );
-        setInfo({
-          schemaVersion: meta[0]?.value ?? "?",
-          tables: tables.map((t) => t.name),
-          currencies,
-        });
-        setStatus("ready");
-      } catch (e) {
-        setError(String(e));
-        setStatus("error");
+    if (lower.startsWith("new ")) {
+      const name = t.slice(4).trim();
+      if (name) {
+        const pf = await repo.createPortfolio(name);
+        data.refresh();
+        data.select(pf.id);
+        setFilter("");
       }
-    })();
-  }, []);
-
-  async function runSelfTest() {
-    setTesting(true);
-    const lines: string[] = [];
-    const P = "__selftest__";
-    async function cleanup() {
-      await execute("DELETE FROM transactions WHERE portfolio_id = $1", [P]);
-      await execute("DELETE FROM positions WHERE portfolio_id = $1", [P]);
-      await execute("DELETE FROM portfolios WHERE id = $1", [P]);
-      await execute("DELETE FROM instruments WHERE id = $1", [`${P}:BTC`]);
     }
-    try {
-      await cleanup(); // remove any leftovers from a previous run
+  }
 
-      await execute(
-        "INSERT INTO portfolios (id, name, reporting_currency_code) VALUES ($1, $2, 'AUD')",
-        [P, "Self-test"],
-      );
-      await execute(
-        "INSERT INTO instruments (id, symbol, name, asset_class, native_currency_code, yahoo_symbol) VALUES ($1,$2,$3,'crypto','USD','BTC-USD')",
-        [`${P}:BTC`, "BTC", "Bitcoin"],
-      );
-      const posId = `${P}-pos`;
-      await execute(
-        "INSERT INTO positions (id, portfolio_id, instrument_id, direction, status, stop_price, tp1_price, tp1_qty_pct, tp2_price, tp2_qty_pct) VALUES ($1,$2,$3,'long','open',55000,70000,50,85000,50)",
-        [posId, P, `${P}:BTC`],
-      );
-      // Two buys (scale-in) + one partial sell (TP1).
-      const txs: [string, string, number, number][] = [
-        ["t1", "buy", 0.3, 58000],
-        ["t2", "buy", 0.2, 63000],
-        ["t3", "sell", 0.25, 70000],
-      ];
-      for (const [tid, side, qty, price] of txs) {
-        await execute(
-          "INSERT INTO transactions (id, position_id, portfolio_id, side, quantity, price, trade_currency_code, executed_at, fx_rate_to_aud) VALUES ($1,$2,$3,$4,$5,$6,'USD','2026-06-10T00:00:00Z',1.5)",
-          [`${P}-${tid}`, posId, P, side, qty, price],
-        );
-      }
-
-      const counts = await select<{ n: number }>(
-        "SELECT COUNT(*) AS n FROM transactions WHERE portfolio_id = $1",
-        [P],
-      );
-      const netQty = await select<{ q: number }>(
-        "SELECT COALESCE(SUM(CASE side WHEN 'buy' THEN quantity ELSE -quantity END), 0) AS q FROM transactions WHERE position_id = $1",
-        [posId],
-      );
-      lines.push(`Inserted portfolio + instrument + position + ${counts[0].n} transactions.`);
-      lines.push(`Net open quantity (0.3 + 0.2 - 0.25) = ${netQty[0].q} (expect 0.25).`);
-      lines.push("Round-trip read OK. Cleaning up...");
-      await cleanup();
-      lines.push("Cleanup done.");
-      setTest({ ok: Math.abs(netQty[0].q - 0.25) < 1e-9, lines });
-    } catch (e) {
-      lines.push(`Error: ${String(e)}`);
-      try {
-        await cleanup();
-      } catch {
-        /* ignore */
-      }
-      setTest({ ok: false, lines });
-    } finally {
-      setTesting(false);
+  async function createPf() {
+    const name = (newPf ?? "").trim();
+    if (!name) {
+      setNewPf(null);
+      return;
     }
+    const pf = await repo.createPortfolio(name);
+    setNewPf(null);
+    data.refresh();
+    data.select(pf.id);
+  }
+
+  if (data.notTauri) {
+    return (
+      <div className="app">
+        <div />
+        <div className="main">
+          <div className="empty">
+            <b>Run inside the desktop app.</b>
+            <p className="muted">
+              Launch with <code>npm run tauri dev</code>.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (data.error) {
+    return (
+      <div className="app">
+        <div />
+        <div className="main">
+          <div className="empty">
+            <b>Database error</b>
+            <pre>{data.error}</pre>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
     <div className="app">
-      <header className="topbar">
-        <h1>Portfolio Tracker</h1>
-        <span className="tag">M1 · data layer</span>
-      </header>
-
-      <main className="panel">
-        {status === "loading" && <p className="muted">Connecting to local database...</p>}
-
-        {status === "no-tauri" && (
-          <div className="card warn">
-            <strong>Not running inside Tauri.</strong>
-            <p className="muted">
-              The SQLite layer needs the desktop runtime. Launch with{" "}
-              <code>npm run tauri dev</code> rather than a plain browser.
-            </p>
+      <aside className="side">
+        <div className="brand">▟ RAILYARD</div>
+        {data.portfolios.map((p) => (
+          <div
+            key={p.id}
+            className={`pf${p.id === data.selectedId ? " active" : ""}`}
+            onClick={() => {
+              data.select(p.id);
+              setDetailId(null);
+            }}
+          >
+            <span>{p.name}</span>
           </div>
-        )}
-
-        {status === "error" && (
-          <div className="card error">
-            <strong>Database error</strong>
-            <pre>{error}</pre>
+        ))}
+        {newPf === null ? (
+          <div className="add" onClick={() => setNewPf("")}>
+            + New portfolio
           </div>
+        ) : (
+          <input
+            autoFocus
+            className="field"
+            style={{ marginTop: 8, padding: "7px 9px" }}
+            value={newPf}
+            onChange={(e) => setNewPf(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") createPf();
+              if (e.key === "Escape") setNewPf(null);
+            }}
+            onBlur={createPf}
+            placeholder="name + Enter"
+          />
         )}
+      </aside>
 
-        {status === "ready" && info && (
+      <main className="main">
+        <div className="cmd">
+          <span className="caret">›</span>
+          <input
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") runCommand(filter);
+            }}
+            placeholder="type to filter rails · new <name> · add"
+          />
+          <span className="hint">
+            <b>new</b> portfolio · <b>add</b> trade
+          </span>
+          <button className="btn primary" onClick={() => setShowForm(true)}>
+            + Trade
+          </button>
+        </div>
+
+        {selectedPf ? (
           <>
-            <div className="card">
-              <div className="row">
-                <span className="dot ok" /> <strong>Database connected</strong>
-                <span className="muted"> · schema v{info.schemaVersion}</span>
+            <div className="totals">
+              <div className="t">
+                <div className="l">{selectedPf.name} · value</div>
+                <div className="b">{fmtAud(data.totals?.totalAud ?? 0)}</div>
               </div>
-              <div className="tables">
-                {info.tables.map((t) => (
-                  <span key={t} className="chip">
-                    {t}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <div className="card">
-              <strong>Currencies ({info.currencies.length})</strong>
-              <table className="grid">
-                <thead>
-                  <tr>
-                    <th>Code</th>
-                    <th>Name</th>
-                    <th>Decimals</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {info.currencies.map((c) => (
-                    <tr key={c.code}>
-                      <td className="mono">{c.code}</td>
-                      <td>{c.name}</td>
-                      <td className="mono">{c.decimals}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="card">
-              <div className="row spread">
-                <strong>Round-trip self-test</strong>
-                <button onClick={runSelfTest} disabled={testing}>
-                  {testing ? "Running..." : "Run self-test"}
-                </button>
-              </div>
-              {test && (
-                <div className={test.ok ? "result ok" : "result bad"}>
-                  {test.lines.map((l, i) => (
-                    <div key={i}>{l}</div>
-                  ))}
-                  <div className="verdict">{test.ok ? "PASS" : "FAIL"}</div>
+              <div className="t">
+                <div className="l">Unrealized</div>
+                <div className={`b ${classForPnl(data.totals?.unrealizedAud)}`}>
+                  {fmtAudSigned(data.totals?.unrealizedAud ?? 0)}
                 </div>
-              )}
+              </div>
+              <div className="t">
+                <div className="l">Open risk → stops</div>
+                <div className="b risk">{fmtAud(data.totals?.riskAud ?? 0)}</div>
+              </div>
+              <div className="t">
+                <div className="l">Positions</div>
+                <div className="b">{data.totals?.count ?? 0}</div>
+              </div>
             </div>
+
+            <RailYard
+              rows={data.rows}
+              selectedId={detailId}
+              onSelect={setDetailId}
+              filter={filter}
+              onAdd={() => setShowForm(true)}
+            />
           </>
+        ) : (
+          <div className="empty">
+            <b>No portfolio yet.</b>
+            <p className="muted">Create one to get started.</p>
+            <button className="btn primary" style={{ marginTop: 12 }} onClick={() => setNewPf("")}>
+              + New portfolio
+            </button>
+          </div>
         )}
       </main>
+
+      {showForm && data.selectedId && (
+        <TradeForm
+          portfolioId={data.selectedId}
+          onClose={() => setShowForm(false)}
+          onDone={(pid) => {
+            setShowForm(false);
+            data.refresh();
+            setDetailId(pid);
+          }}
+        />
+      )}
+      {detailRow && (
+        <PositionDetail row={detailRow} onClose={() => setDetailId(null)} onChanged={data.refresh} />
+      )}
     </div>
   );
 }
