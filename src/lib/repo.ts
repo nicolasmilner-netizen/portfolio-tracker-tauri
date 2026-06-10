@@ -31,6 +31,7 @@ import { toAud, type FxMap } from "./fx";
 import { cloudDelete, cloudOn, cloudUpsert } from "./cloud";
 import type { ParsedTrade } from "./csv";
 import type { PerfTx } from "./portfolio/performance";
+import { normalizeCryptoSymbol } from "./symbols";
 
 const uid = () => crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
@@ -200,7 +201,8 @@ export async function findOrCreateInstrument(input: {
   market: Market;
   name?: string | null;
 }): Promise<Instrument> {
-  const symbol = input.symbol.trim().toUpperCase();
+  let symbol = input.symbol.trim().toUpperCase();
+  if (input.market === "CRYPTO") symbol = normalizeCryptoSymbol(symbol);
   const spec = MARKETS[input.market];
   const id = `${input.market.toLowerCase()}:${symbol}`;
   const existing = await select<Instrument>("SELECT * FROM instruments WHERE id = ?", [id]);
@@ -225,6 +227,29 @@ export async function findOrCreateInstrument(input: {
     lot_size: null,
     created_at,
   };
+}
+
+/**
+ * Repair crypto instruments imported with pair-style tickers (BTCUSD /
+ * COINBASE:BTCUSD) whose generated Yahoo symbol was wrong, so quotes + charts
+ * resolve. Re-derives yahoo_symbol from the base coin; idempotent; pushes fixes
+ * to the cloud so they stick. Returns how many rows were corrected. Leaves the
+ * instrument id/symbol untouched (positions stay linked).
+ */
+export async function repairCryptoYahooSymbols(): Promise<number> {
+  const rows = await select<{ id: string; symbol: string; yahoo_symbol: string | null }>(
+    "SELECT id, symbol, yahoo_symbol FROM instruments WHERE asset_class = 'crypto'",
+  );
+  let fixed = 0;
+  for (const r of rows) {
+    const correct = `${normalizeCryptoSymbol(r.symbol)}-USD`;
+    if (r.yahoo_symbol !== correct) {
+      await execute("UPDATE instruments SET yahoo_symbol = ? WHERE id = ?", [correct, r.id]);
+      await pushInstrumentRow(r.id);
+      fixed++;
+    }
+  }
+  return fixed;
 }
 
 /**

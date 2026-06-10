@@ -88,6 +88,7 @@ export function useAppData(): AppData {
     (async () => {
       try {
         setFx(await loadFxMap());
+        await repo.repairCryptoYahooSymbols();
         await repo.backfillAlerts();
         const pf = await repo.listPortfolios();
         setPortfolios(pf);

@@ -10,7 +10,7 @@
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { execute, select } from "./db";
 import { cloudOn, cloudSelectAll, cloudUpsert, cloudUserId } from "./cloud";
-import { backfillAlerts, ensureInstrumentLocal, flushPendingPushes } from "./repo";
+import { backfillAlerts, ensureInstrumentLocal, flushPendingPushes, repairCryptoYahooSymbols } from "./repo";
 import { supabase } from "./supabase";
 import type { Instrument, Portfolio, Position, Transaction } from "./types";
 
@@ -151,6 +151,9 @@ export async function pullAll(): Promise<void> {
   await removeStaleInstruments(instruments.map((i: any) => i.id));
   await execute("DELETE FROM alerts WHERE position_id NOT IN (SELECT id FROM positions)");
 
+  // Cloud may hold crypto instruments with broken Yahoo symbols (pair tickers);
+  // re-derive + push so pricing/charts resolve and the fix sticks across devices.
+  await repairCryptoYahooSymbols();
   await backfillAlerts();
 }
 
