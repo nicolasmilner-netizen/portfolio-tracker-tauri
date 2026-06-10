@@ -1,6 +1,6 @@
 import type { EnrichedPosition } from "../lib/repo";
 import type { Instrument } from "../lib/types";
-import { fmtAud, fmtAudSigned, fmtPrice, fmtNum, classForPnl } from "../lib/format";
+import { fmtAud, fmtAudSigned, fmtPrice, fmtNum, fmtPct, classForPnl } from "../lib/format";
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
@@ -76,6 +76,9 @@ export function Rail({
         <div className="meta">
           <span>
             {lastPrice != null ? fmtPrice(lastPrice, ccy) : "—"}
+            {row.dayChangePct != null && (
+              <span className={classForPnl(row.dayChangePct)}> {fmtPct(row.dayChangePct)}</span>
+            )}
             {row.lastPriceSource === "last-fill" ? " · last fill" : ""}
           </span>
           {rail.stopHit ? (

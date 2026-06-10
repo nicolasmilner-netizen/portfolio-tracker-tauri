@@ -293,6 +293,9 @@ export interface EnrichedPosition {
   valueAud: number | null;
   unrealizedNative: number | null;
   unrealizedAud: number | null;
+  dayChangePct: number | null;
+  dayChangeNative: number | null;
+  dayChangeAud: number | null;
   rail: RailGeometry;
   rr1: number | null;
 }
@@ -311,10 +314,13 @@ export async function listEnrichedPositions(
 
   const instruments = await select<Instrument>("SELECT * FROM instruments");
   const byInstrument = new Map(instruments.map((i) => [i.id, i]));
-  const quotes = await select<{ instrument_id: string; price: number }>(
-    "SELECT instrument_id, price FROM quotes",
-  );
-  const quoteMap = new Map(quotes.map((q) => [q.instrument_id, q.price]));
+  const quotes = await select<{
+    instrument_id: string;
+    price: number;
+    prev_close: number | null;
+    change_pct: number;
+  }>("SELECT instrument_id, price, prev_close, change_pct FROM quotes");
+  const quoteMap = new Map(quotes.map((q) => [q.instrument_id, q]));
   const allTx = await select<Transaction>(
     "SELECT * FROM transactions WHERE portfolio_id = ? ORDER BY executed_at",
     [portfolioId],
@@ -331,12 +337,20 @@ export async function listEnrichedPositions(
     const transactions = txByPosition.get(position.id) ?? [];
     const state = computePositionState(transactions, position.direction);
 
-    let lastPrice: number | null = quoteMap.get(position.instrument_id) ?? null;
+    const quote = quoteMap.get(position.instrument_id) ?? null;
+    let lastPrice: number | null = quote ? quote.price : null;
     let lastPriceSource: "quote" | "last-fill" | null = lastPrice != null ? "quote" : null;
     if (lastPrice == null && transactions.length) {
       lastPrice = transactions[transactions.length - 1].price;
       lastPriceSource = "last-fill";
     }
+
+    const dirSign = position.direction === "long" ? 1 : -1;
+    const prevClose = quote ? quote.prev_close : null;
+    const dayChangeNative =
+      lastPrice != null && prevClose != null
+        ? state.currentQty * (lastPrice - prevClose) * dirSign
+        : null;
 
     const unrealizedNative = unrealizedPnl(state, lastPrice, position.direction);
     const valueNative = lastPrice != null ? state.currentQty * lastPrice : null;
@@ -353,6 +367,9 @@ export async function listEnrichedPositions(
       valueAud: toAud(valueNative, ccy, fx),
       unrealizedNative,
       unrealizedAud: toAud(unrealizedNative, ccy, fx),
+      dayChangePct: quote ? quote.change_pct : null,
+      dayChangeNative,
+      dayChangeAud: toAud(dayChangeNative, ccy, fx),
       rail: railGeometry({
         last: lastPrice,
         stop: position.stop_price,
@@ -368,6 +385,7 @@ export async function listEnrichedPositions(
 export interface PortfolioTotals {
   totalAud: number;
   unrealizedAud: number;
+  dayPnlAud: number;
   costAud: number;
   riskAud: number;
   count: number;
@@ -376,17 +394,19 @@ export interface PortfolioTotals {
 export function portfolioTotals(rows: EnrichedPosition[], fx: FxMap): PortfolioTotals {
   let totalAud = 0;
   let unrealizedAud = 0;
+  let dayPnlAud = 0;
   let costAud = 0;
   let riskAud = 0;
   for (const r of rows) {
     const ccy = r.instrument.native_currency_code;
     totalAud += r.valueAud ?? 0;
     unrealizedAud += r.unrealizedAud ?? 0;
+    dayPnlAud += r.dayChangeAud ?? 0;
     costAud += toAud(r.state.costBasis, ccy, fx) ?? 0;
     const rpu = riskPerUnit(r.state.avgEntry, r.position.stop_price);
     if (rpu != null && !r.rail.stopHit) {
       riskAud += toAud(rpu * r.state.currentQty, ccy, fx) ?? 0;
     }
   }
-  return { totalAud, unrealizedAud, costAud, riskAud, count: rows.length };
+  return { totalAud, unrealizedAud, dayPnlAud, costAud, riskAud, count: rows.length };
 }

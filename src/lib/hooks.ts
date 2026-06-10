@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { inTauri } from "./db";
 import * as repo from "./repo";
 import { loadFxMap, type FxMap } from "./fx";
+import { refreshMarketData } from "./provider";
 import type { Portfolio } from "./types";
 import type { EnrichedPosition, PortfolioTotals } from "./repo";
 
@@ -17,7 +18,14 @@ export interface AppData {
   fx: FxMap;
   /** Re-read portfolios + positions from the DB. */
   refresh: () => void;
+  /** Fetch live quotes + FX for the selected portfolio. */
+  marketRefresh: () => void;
+  refreshing: boolean;
+  lastUpdated: string | null;
+  marketError: string | null;
 }
+
+const POLL_MS = 90_000;
 
 export function useAppData(): AppData {
   const [ready, setReady] = useState(false);
@@ -29,6 +37,9 @@ export function useAppData(): AppData {
   const [totals, setTotals] = useState<PortfolioTotals | null>(null);
   const [fx, setFx] = useState<FxMap>({});
   const [tick, setTick] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [marketError, setMarketError] = useState<string | null>(null);
 
   // Initial load.
   useEffect(() => {
@@ -38,8 +49,7 @@ export function useAppData(): AppData {
     }
     (async () => {
       try {
-        const fxMap = await loadFxMap();
-        setFx(fxMap);
+        setFx(await loadFxMap());
         const pf = await repo.listPortfolios();
         setPortfolios(pf);
         setSelectedId((cur) => cur ?? pf[0]?.id ?? null);
@@ -60,7 +70,7 @@ export function useAppData(): AppData {
     })();
   }, [tick, ready]);
 
-  // Load rows for the current selection.
+  // Load rows for the current selection (re-runs when quotes/FX change).
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -84,7 +94,40 @@ export function useAppData(): AppData {
     };
   }, [selectedId, fx, tick, ready]);
 
+  const doMarketRefresh = useCallback(async (pid: string | null) => {
+    if (!pid) return;
+    setRefreshing(true);
+    setMarketError(null);
+    try {
+      const res = await refreshMarketData(pid);
+      setLastUpdated(res.at);
+      if (res.failed.length) setMarketError(`No data for: ${res.failed.join(", ")}`);
+      setFx(await loadFxMap()); // new object → triggers a rows reload with fresh quotes + FX
+    } catch (e) {
+      setMarketError(String(e));
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  // Auto-refresh on selection + every POLL_MS.
+  const selRef = useRef(selectedId);
+  selRef.current = selectedId;
+  useEffect(() => {
+    if (!ready || !selectedId) return;
+    let active = true;
+    doMarketRefresh(selectedId);
+    const iv = setInterval(() => {
+      if (active) doMarketRefresh(selRef.current);
+    }, POLL_MS);
+    return () => {
+      active = false;
+      clearInterval(iv);
+    };
+  }, [selectedId, ready, doMarketRefresh]);
+
   const refresh = useCallback(() => setTick((t) => t + 1), []);
+  const marketRefresh = useCallback(() => doMarketRefresh(selRef.current), [doMarketRefresh]);
 
   return {
     ready,
@@ -97,5 +140,9 @@ export function useAppData(): AppData {
     totals,
     fx,
     refresh,
+    marketRefresh,
+    refreshing,
+    lastUpdated,
+    marketError,
   };
 }

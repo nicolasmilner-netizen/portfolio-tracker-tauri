@@ -1,3 +1,5 @@
+mod market;
+
 use tauri_plugin_sql::{Migration, MigrationKind};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -18,6 +20,10 @@ pub fn run() {
                 .add_migrations("sqlite:portfolio.db", migrations)
                 .build(),
         )
+        .invoke_handler(tauri::generate_handler![
+            market::fetch_quotes,
+            market::fetch_fx
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

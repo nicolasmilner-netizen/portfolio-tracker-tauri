@@ -7,6 +7,14 @@ import { TradeForm } from "./components/TradeForm";
 import { fmtAud, fmtAudSigned, classForPnl } from "./lib/format";
 import "./App.css";
 
+function ago(iso: string | null): string {
+  if (!iso) return "not yet";
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`;
+}
+
 function App() {
   const data = useAppData();
   const [filter, setFilter] = useState("");
@@ -129,6 +137,14 @@ function App() {
           <span className="hint">
             <b>new</b> portfolio · <b>add</b> trade
           </span>
+          <button
+            className="btn"
+            onClick={data.marketRefresh}
+            disabled={data.refreshing}
+            title="Fetch live prices + FX"
+          >
+            {data.refreshing ? "↻ …" : "↻ Refresh"}
+          </button>
           <button className="btn primary" onClick={() => setShowForm(true)}>
             + Trade
           </button>
@@ -142,6 +158,12 @@ function App() {
                 <div className="b">{fmtAud(data.totals?.totalAud ?? 0)}</div>
               </div>
               <div className="t">
+                <div className="l">Day P&L</div>
+                <div className={`b ${classForPnl(data.totals?.dayPnlAud)}`}>
+                  {fmtAudSigned(data.totals?.dayPnlAud ?? 0)}
+                </div>
+              </div>
+              <div className="t">
                 <div className="l">Unrealized</div>
                 <div className={`b ${classForPnl(data.totals?.unrealizedAud)}`}>
                   {fmtAudSigned(data.totals?.unrealizedAud ?? 0)}
@@ -151,10 +173,10 @@ function App() {
                 <div className="l">Open risk → stops</div>
                 <div className="b risk">{fmtAud(data.totals?.riskAud ?? 0)}</div>
               </div>
-              <div className="t">
-                <div className="l">Positions</div>
-                <div className="b">{data.totals?.count ?? 0}</div>
-              </div>
+            </div>
+            <div className="note-dim" style={{ padding: "0 4px 10px" }}>
+              {data.refreshing ? "updating prices…" : `prices ${ago(data.lastUpdated)}`}
+              {data.marketError ? <span className="risk"> · {data.marketError}</span> : null}
             </div>
 
             <RailYard
@@ -183,6 +205,7 @@ function App() {
           onDone={(pid) => {
             setShowForm(false);
             data.refresh();
+            data.marketRefresh();
             setDetailId(pid);
           }}
         />
