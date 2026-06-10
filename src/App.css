@@ -202,6 +202,9 @@ body { margin: 0; }
 .track .node.stop { background: var(--dn); left: 0; }
 .track .node.target { background: var(--bd-2); left: 100%; }
 .track .node.target.hit { background: var(--gold); box-shadow: 0 0 8px var(--gold); }
+/* intermediate TP1 node (only shown when a further TP2 exists) */
+.track .node.mid { background: var(--panel); border: 2px solid var(--bd-2); width: 9px; height: 9px; }
+.track .node.mid.hit { background: var(--gold); border-color: var(--gold); box-shadow: 0 0 7px var(--gold); }
 .track .bead {
   position: absolute;
   top: 50%;
@@ -284,6 +287,14 @@ body { margin: 0; }
 .seg button.on { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
 .row-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 .err { color: var(--dn); font-size: 12px; margin-top: 8px; }
+
+/* staged take-profit readout (position drawer) */
+.exit-plan { margin-top: 10px; border: 1px solid var(--bd); border-radius: 9px; padding: 4px 12px; }
+.exit-row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--bd); font-size: 12.5px; }
+.exit-row:last-child { border-bottom: none; }
+.exit-row .el { font-weight: 700; }
+.exit-row.hit .el { color: var(--up); }
+.exit-row .er { font-variant-numeric: tabular-nums; color: var(--mut); }
 
 .detail-stat { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--bd); font-size: 13px; }
 .detail-stat .k { color: var(--mut); }

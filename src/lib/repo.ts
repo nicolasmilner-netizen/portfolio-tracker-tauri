@@ -18,10 +18,12 @@ import type {
 } from "./types";
 import {
   computePositionState,
+  exitPlan,
   railGeometry,
   riskPerUnit,
   riskReward,
   unrealizedPnl,
+  type ExitPlan,
   type PositionState,
   type RailGeometry,
 } from "./portfolio/compute";
@@ -662,6 +664,7 @@ export interface EnrichedPosition {
   rail: RailGeometry;
   rr1: number | null;
   alerts: Alert[];
+  plan: ExitPlan;
 }
 
 export async function listEnrichedPositions(
@@ -731,6 +734,18 @@ export async function listEnrichedPositions(
     const valueNative = lastPrice != null ? state.currentQty * lastPrice : null;
     const ccy = instrument.native_currency_code;
 
+    const posAlerts = alertsByPosition.get(position.id) ?? [];
+    const plan = exitPlan({
+      direction: position.direction,
+      last: lastPrice,
+      tp1: position.tp1_price,
+      tp1Qty: position.tp1_qty_pct,
+      tp1Hit: posAlerts.some((a) => a.alert_type === "tp1" && a.status === "triggered"),
+      tp2: position.tp2_price,
+      tp2Qty: position.tp2_qty_pct,
+      tp2Hit: posAlerts.some((a) => a.alert_type === "tp2" && a.status === "triggered"),
+    });
+
     return {
       position,
       instrument,
@@ -748,12 +763,13 @@ export async function listEnrichedPositions(
       rail: railGeometry({
         last: lastPrice,
         stop: position.stop_price,
-        target: position.tp1_price,
+        target: plan.finalTarget ?? position.tp1_price, // rail spans stop -> final target (TP2 if set)
         reference: state.avgEntry,
         direction: position.direction,
       }),
       rr1: riskReward({ avgEntry: state.avgEntry, stop: position.stop_price, target: position.tp1_price }),
-      alerts: alertsByPosition.get(position.id) ?? [],
+      alerts: posAlerts,
+      plan,
     };
   });
 }

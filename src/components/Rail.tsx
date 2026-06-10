@@ -22,28 +22,45 @@ export function Rail({
   selected: boolean;
   onSelect: () => void;
 }) {
-  const { position, instrument, state, rail, lastPrice, rr1 } = row;
+  const { position, instrument, state, rail, lastPrice, plan } = row;
   const ccy = instrument.native_currency_code;
   const long = position.direction === "long";
   const stop = position.stop_price;
-  const target = position.tp1_price;
+  const final = position.tp2_price ?? position.tp1_price; // rail's far end (TP2 if set)
   const avg = state.avgEntry;
 
-  // Entry's normalized position along the stop→target rail.
-  let entryP: number | null = null;
-  if (stop != null && target != null && Math.abs(target - stop) > 1e-9) {
-    entryP = long ? (avg - stop) / (target - stop) : (stop - avg) / (stop - target);
-  }
+  // Normalize any price onto the stop(0)→final(1) rail.
+  const normPos = (price: number | null | undefined): number | null =>
+    stop != null && final != null && price != null && Math.abs(final - stop) > 1e-9
+      ? long
+        ? (price - stop) / (final - stop)
+        : (stop - price) / (stop - final)
+      : null;
 
-  const full = rail.progress != null; // both stop and target present
+  const m1 = plan.milestones.find((m) => m.label === "TP1");
+  const m2 = plan.milestones.find((m) => m.label === "TP2");
+  const entryP = normPos(avg);
+  const tp1P = m2 ? normPos(m1?.price) : null; // intermediate node only when a further TP2 exists
+  const finalHit = m2 ? !!m2.hit : !!m1?.hit;
+
+  const full = rail.progress != null; // both stop and a target present
   const beadCls =
-    rail.stopHit || rail.underwater
-      ? "dn"
-      : rail.targetHit || (rail.progress != null && rail.progress >= 1)
-        ? "up"
-        : "";
+    rail.stopHit || rail.underwater ? "dn" : plan.allHit || rail.targetHit ? "up" : "";
   const beadLeft = full ? clamp01(rail.progress!) * 100 : 50;
   const pnlCls = classForPnl(row.unrealizedAud);
+
+  // Progress toward the next unreached target (not the far end).
+  const activeProg =
+    plan.activeTarget != null && stop != null && lastPrice != null && Math.abs(plan.activeTarget - stop) > 1e-9
+      ? long
+        ? (lastPrice - stop) / (plan.activeTarget - stop)
+        : (stop - lastPrice) / (stop - plan.activeTarget)
+      : null;
+
+  const rrFinal =
+    avg > 0 && stop != null && final != null && Math.abs(avg - stop) > 1e-9
+      ? Math.abs(final - avg) / Math.abs(avg - stop)
+      : null;
 
   return (
     <div className={`rail-row${selected ? " sel" : ""}`} onClick={onSelect}>
@@ -66,7 +83,14 @@ export function Rail({
               {entryP != null && (
                 <span className="tick entry" style={{ left: `${clamp01(entryP) * 100}%` }} />
               )}
-              <span className={`node target${rail.targetHit ? " hit" : ""}`} />
+              {tp1P != null && (
+                <span
+                  className={`node mid${m1?.hit ? " hit" : ""}`}
+                  style={{ left: `${clamp01(tp1P) * 100}%` }}
+                  title={m1?.qty != null ? `TP1 · sell ${m1.qty}` : "TP1"}
+                />
+              )}
+              <span className={`node target${finalHit ? " hit" : ""}`} />
               <span className={`bead ${beadCls}`} style={{ left: `${beadLeft}%` }} />
             </>
           ) : (
@@ -83,8 +107,15 @@ export function Rail({
           </span>
           {rail.stopHit ? (
             <span className="warn">⚠ at stop</span>
-          ) : rail.targetHit ? (
-            <span className="up">target hit ✓</span>
+          ) : plan.allHit ? (
+            <span className="up">targets hit ✓</span>
+          ) : plan.activeLabel ? (
+            <span>
+              {m1?.hit && plan.activeLabel === "TP2" && <span className="up">TP1 ✓ · </span>}
+              {activeProg != null
+                ? `${Math.round(clamp01(activeProg) * 100)}% → ${plan.activeLabel}`
+                : `→ ${plan.activeLabel}`}
+            </span>
           ) : full ? (
             <span>{Math.round(clamp01(rail.progress!) * 100)}% → target</span>
           ) : (
@@ -94,8 +125,8 @@ export function Rail({
       </div>
 
       <div className="endlbl r">
-        {target != null ? fmtPrice(target, ccy) : <span className="note-dim">—</span>}
-        <span className="sub">{rr1 != null ? `R:R ${fmtNum(rr1, 1)}` : "target"}</span>
+        {final != null ? fmtPrice(final, ccy) : <span className="note-dim">—</span>}
+        <span className="sub">{rrFinal != null ? `R:R ${fmtNum(rrFinal, 1)}` : m2 ? "TP2" : "target"}</span>
       </div>
 
       <div className="cell-r">

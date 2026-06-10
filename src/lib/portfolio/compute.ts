@@ -162,6 +162,58 @@ export function railGeometry(params: {
   return { progress, hasStop, hasTarget, underwater, targetHit, stopHit };
 }
 
+export interface ExitMilestone {
+  label: "TP1" | "TP2";
+  price: number;
+  /** Planned units to sell here (informational — the app never auto-sells). */
+  qty: number | null;
+  /** Reached: the triggered alert (sticky) OR the live price is at/through it. */
+  hit: boolean;
+}
+
+export interface ExitPlan {
+  milestones: ExitMilestone[]; // the TPs that are set, TP1 then TP2
+  finalTarget: number | null; // furthest target price — the rail's far end
+  activeTarget: number | null; // the next target not yet reached
+  activeLabel: "TP1" | "TP2" | null;
+  allHit: boolean; // every set target has been reached
+}
+
+/**
+ * Build the staged take-profit plan for a position. `tp1Hit`/`tp2Hit` carry the
+ * sticky signal (e.g. the alert already triggered) so a milestone stays "done"
+ * even if price retraces; price-at-or-through the level also counts as hit.
+ */
+export function exitPlan(p: {
+  direction: Direction;
+  last: number | null | undefined;
+  tp1: number | null | undefined;
+  tp1Qty: number | null | undefined;
+  tp1Hit?: boolean;
+  tp2: number | null | undefined;
+  tp2Qty: number | null | undefined;
+  tp2Hit?: boolean;
+}): ExitPlan {
+  const long = p.direction === "long";
+  const reached = (price: number) =>
+    p.last != null && (long ? p.last >= price : p.last <= price);
+
+  const milestones: ExitMilestone[] = [];
+  if (p.tp1 != null)
+    milestones.push({ label: "TP1", price: p.tp1, qty: p.tp1Qty ?? null, hit: !!p.tp1Hit || reached(p.tp1) });
+  if (p.tp2 != null)
+    milestones.push({ label: "TP2", price: p.tp2, qty: p.tp2Qty ?? null, hit: !!p.tp2Hit || reached(p.tp2) });
+
+  const next = milestones.find((m) => !m.hit) ?? null;
+  return {
+    milestones,
+    finalTarget: p.tp2 ?? p.tp1 ?? null,
+    activeTarget: next ? next.price : null,
+    activeLabel: next ? next.label : null,
+    allHit: milestones.length > 0 && milestones.every((m) => m.hit),
+  };
+}
+
 /** Risk:reward to a given target, from the average entry. null if not derivable. */
 export function riskReward(params: {
   avgEntry: number | null | undefined;

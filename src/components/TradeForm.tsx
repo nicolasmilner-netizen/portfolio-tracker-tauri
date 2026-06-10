@@ -26,7 +26,9 @@ export function TradeForm({
   const [fee, setFee] = useState("");
   const [stop, setStop] = useState("");
   const [tp1, setTp1] = useState("");
+  const [tp1Qty, setTp1Qty] = useState("");
   const [tp2, setTp2] = useState("");
+  const [tp2Qty, setTp2Qty] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -55,7 +57,9 @@ export function TradeForm({
         fee: num(fee) ?? 0,
         stop: num(stop),
         tp1: num(tp1),
+        tp1Pct: num(tp1Qty),
         tp2: num(tp2),
+        tp2Pct: num(tp2Qty),
       });
       onDone(positionId);
     } catch (e) {
@@ -137,12 +141,23 @@ export function TradeForm({
             <input value={stop} onChange={(e) => setStop(e.target.value)} placeholder="optional" inputMode="decimal" />
           </div>
           <div className="field">
-            <label>Take-profit 1</label>
+            <label>TP1 price</label>
             <input value={tp1} onChange={(e) => setTp1(e.target.value)} placeholder="optional" inputMode="decimal" />
           </div>
           <div className="field">
-            <label>Take-profit 2</label>
+            <label>TP1 sell qty</label>
+            <input value={tp1Qty} onChange={(e) => setTp1Qty(e.target.value)} placeholder="units" inputMode="decimal" />
+          </div>
+        </div>
+        <div className="grid3">
+          <div className="field" aria-hidden />
+          <div className="field">
+            <label>TP2 price</label>
             <input value={tp2} onChange={(e) => setTp2(e.target.value)} placeholder="optional" inputMode="decimal" />
+          </div>
+          <div className="field">
+            <label>TP2 sell qty</label>
+            <input value={tp2Qty} onChange={(e) => setTp2Qty(e.target.value)} placeholder="units" inputMode="decimal" />
           </div>
         </div>
 

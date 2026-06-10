@@ -5,8 +5,61 @@ import {
   unrealizedPnl,
   railGeometry,
   riskReward,
+  exitPlan,
 } from "./compute";
 import type { Transaction, TxSide } from "../types";
+
+test("exitPlan: working toward TP1 — TP1 is the active target, nothing hit", () => {
+  const p = exitPlan({ direction: "long", last: 105, tp1: 110, tp1Qty: 50, tp2: 120, tp2Qty: 50 });
+  assert.equal(p.activeLabel, "TP1");
+  assert.equal(p.activeTarget, 110);
+  assert.equal(p.finalTarget, 120);
+  assert.equal(p.allHit, false);
+  assert.equal(p.milestones[0].hit, false);
+});
+
+test("exitPlan: TP1 hit by price, TP2 pending — active flips to TP2, not allHit", () => {
+  const p = exitPlan({ direction: "long", last: 112, tp1: 110, tp1Qty: 50, tp2: 120, tp2Qty: 50 });
+  assert.equal(p.milestones[0].hit, true); // TP1 reached
+  assert.equal(p.milestones[1].hit, false);
+  assert.equal(p.activeLabel, "TP2");
+  assert.equal(p.activeTarget, 120);
+  assert.equal(p.allHit, false);
+});
+
+test("exitPlan: hit is sticky — TP1 stays done even after price retraces below it", () => {
+  const p = exitPlan({ direction: "long", last: 108, tp1: 110, tp1Qty: 50, tp1Hit: true, tp2: 120, tp2Qty: 50 });
+  assert.equal(p.milestones[0].hit, true); // sticky via the triggered-alert signal
+  assert.equal(p.activeLabel, "TP2");
+});
+
+test("exitPlan: both targets hit -> allHit, no active target", () => {
+  const p = exitPlan({ direction: "long", last: 125, tp1: 110, tp1Qty: 50, tp2: 120, tp2Qty: 50 });
+  assert.equal(p.allHit, true);
+  assert.equal(p.activeTarget, null);
+  assert.equal(p.activeLabel, null);
+});
+
+test("exitPlan: TP1 only — final target is TP1; hitting it is allHit", () => {
+  const pending = exitPlan({ direction: "long", last: 100, tp1: 110, tp1Qty: null, tp2: null, tp2Qty: null });
+  assert.equal(pending.finalTarget, 110);
+  assert.equal(pending.allHit, false);
+  const done = exitPlan({ direction: "long", last: 111, tp1: 110, tp1Qty: null, tp2: null, tp2Qty: null });
+  assert.equal(done.allHit, true);
+});
+
+test("exitPlan: short direction — reached when price falls to/through the target", () => {
+  const p = exitPlan({ direction: "short", last: 95, tp1: 96, tp1Qty: 10, tp2: 90, tp2Qty: 10 });
+  assert.equal(p.milestones[0].hit, true); // short TP1 reached (price <= 96)
+  assert.equal(p.activeLabel, "TP2");
+});
+
+test("exitPlan: no targets set -> empty plan, not allHit", () => {
+  const p = exitPlan({ direction: "long", last: 100, tp1: null, tp1Qty: null, tp2: null, tp2Qty: null });
+  assert.equal(p.milestones.length, 0);
+  assert.equal(p.allHit, false);
+  assert.equal(p.finalTarget, null);
+});
 
 let seq = 0;
 function tx(p: {

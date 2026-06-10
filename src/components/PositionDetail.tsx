@@ -31,7 +31,9 @@ export function PositionDetail({
 
   const [stop, setStop] = useState(str(position.stop_price));
   const [tp1, setTp1] = useState(str(position.tp1_price));
+  const [tp1Qty, setTp1Qty] = useState(str(position.tp1_qty_pct));
   const [tp2, setTp2] = useState(str(position.tp2_price));
+  const [tp2Qty, setTp2Qty] = useState(str(position.tp2_qty_pct));
   const [lastPx, setLastPx] = useState(str(row.lastPrice));
   const [busy, setBusy] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
@@ -41,9 +43,9 @@ export function PositionDetail({
     await repo.updatePositionPlan(position.id, {
       stop: num(stop),
       tp1: num(tp1),
-      tp1Pct: position.tp1_qty_pct,
+      tp1Pct: num(tp1Qty),
       tp2: num(tp2),
-      tp2Pct: position.tp2_qty_pct,
+      tp2Pct: num(tp2Qty),
     });
     setBusy(false);
     onChanged();
@@ -134,19 +136,30 @@ export function PositionDetail({
           Live prices arrive in M3 — until then, set a price to position the rail.
         </p>
 
-        <h3 style={{ marginTop: 20 }}>Stop / targets ({ccy})</h3>
+        <h3 style={{ marginTop: 20 }}>Stop / staged targets ({ccy})</h3>
         <div className="grid3">
           <div className="field">
             <label>Stop</label>
             <input value={stop} onChange={(e) => setStop(e.target.value)} inputMode="decimal" />
           </div>
           <div className="field">
-            <label>TP1</label>
+            <label>TP1 price</label>
             <input value={tp1} onChange={(e) => setTp1(e.target.value)} inputMode="decimal" />
           </div>
           <div className="field">
-            <label>TP2</label>
+            <label>TP1 sell qty</label>
+            <input value={tp1Qty} onChange={(e) => setTp1Qty(e.target.value)} placeholder="units" inputMode="decimal" />
+          </div>
+        </div>
+        <div className="grid3">
+          <div className="field" aria-hidden />
+          <div className="field">
+            <label>TP2 price</label>
             <input value={tp2} onChange={(e) => setTp2(e.target.value)} inputMode="decimal" />
+          </div>
+          <div className="field">
+            <label>TP2 sell qty</label>
+            <input value={tp2Qty} onChange={(e) => setTp2Qty(e.target.value)} placeholder="units" inputMode="decimal" />
           </div>
         </div>
         <div className="row-actions" style={{ marginTop: 4 }}>
@@ -154,12 +167,28 @@ export function PositionDetail({
             Save plan
           </button>
         </div>
-        {row.alerts.length > 0 && (
-          <div className="note-dim" style={{ marginTop: 8 }}>
-            alerts ·{" "}
-            {row.alerts
-              .map((a) => `${a.alert_type.toUpperCase()} ${a.status === "triggered" ? "✓ hit" : "armed"}`)
-              .join("  ·  ")}
+
+        {row.plan.milestones.length > 0 && (
+          <div className="exit-plan">
+            {row.plan.milestones.map((m) => (
+              <div className={`exit-row${m.hit ? " hit" : ""}`} key={m.label}>
+                <span className="el">
+                  {m.label}{" "}
+                  {m.hit ? (
+                    <span className="up">✓ hit</span>
+                  ) : row.plan.activeLabel === m.label ? (
+                    <span className="note-dim">· next</span>
+                  ) : (
+                    <span className="note-dim">· pending</span>
+                  )}
+                </span>
+                <span className="er">
+                  {fmtPrice(m.price, ccy)} {ccy}
+                  {m.qty != null ? ` · sell ${fmtQty(m.qty)}` : ""}
+                </span>
+              </div>
+            ))}
+            {row.plan.allHit && <div className="note-dim" style={{ marginTop: 4 }}>All targets reached.</div>}
           </div>
         )}
 
